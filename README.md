@@ -72,8 +72,8 @@ Core gateway with `worker-build --release` in `crates/gateway`. With
 umask 077
 npm ci --no-audit --no-fund
 npm run build
-node scripts/previous-reader.mjs
-node scripts/private-journey.mjs "$(mktemp -d)/proof"
+node scripts/previous-reader.ts
+node scripts/private-journey.ts "$(mktemp -d)/proof"
 ```
 
 The previous reader step needs Git history through `ca103d5`. It builds that

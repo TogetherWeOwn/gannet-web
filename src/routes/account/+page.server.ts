@@ -20,9 +20,10 @@ export const load = async (event) => {
 	};
 	const l = member ? await overview(member) : await ledger(event, core, receiptScenario(event.url, core));
 	const receipts = l.receipts.map((r) => ({ request: r.request, event: r.event, sequence: r.sequence, status: r.status, ...headline(r) }));
-	return l.state === 'complete'
-		? { ...controls, state: l.state, receipts, balance: l.balance }
-		: { ...controls, state: l.state, receipts, required: l.required, failures: l.failures };
+	const summary = l.state === 'complete'
+		? { state: l.state, receipts, balance: l.balance }
+		: { state: l.state, receipts, required: l.required, failures: l.failures };
+	return { ...controls, ...summary };
 };
 
 const edit = (action: 'issue' | 'rotate' | 'revoke') => async ({ request, locals }: RequestEvent) => {

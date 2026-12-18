@@ -5,21 +5,43 @@ import { mkdtempSync, readFileSync, readdirSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
+import { parseReceipt } from '@gannet/contract';
 import { Miniflare, convertV4MiniflareOptions } from 'miniflare';
 
+// Only the parts of the paired Core test API that this journey exercises.
+type Provider = {
+	port: number;
+	close(): Promise<void>;
+	log: { ev: string; attempt: string; route: string; model: string; p_ts: number; id?: string }[];
+	scenarios: Map<string, Record<string, object>>;
+	attempts: Map<string, { evidence(): { state: string } }>;
+};
+type Line = {
+	type: string; request: string; attempt: string; band: string; seq: number; recv_ts: number;
+	receipt: unknown; result: string; sequence: number; status: { request: string; receipts: unknown }; id: string;
+};
+type Chat = (
+	base: string, account: string | null, body: object, options: { token: string; onLine?(line: Line): void }
+) => Promise<{
+	status: number; lines: Line[]; chunks: number;
+	body: { type: string; state: string; error: string; retry_after_ms: number; receipts: unknown;
+		receipt: { reason: string; released: { total: string } } };
+}>;
+
 const random = () => randomBytes(32).toString('hex');
-const hash = (value) => createHash('sha256').update(value).digest('hex');
+const hash = (value: string) => createHash('sha256').update(value).digest('hex');
+if (!process.env.GANNET_CORE) throw Error('GANNET_CORE must point to the paired checkout');
 const gateway = resolve(process.env.GANNET_CORE, 'crates/gateway');
 const { startProvider } = await import(join(gateway, 'test/provider.mjs'));
-export const { chat } = await import(join(gateway, 'test/runtime.mjs'));
+export const { chat }: { chat: Chat } = await import(join(gateway, 'test/runtime.mjs'));
 
 export async function runtime() {
-	const provider = await startProvider(0);
+	const provider: Provider = await startProvider(0);
 	const persist = mkdtempSync(join(tmpdir(), 'gannet-m6-'));
 	const systemKey = random();
 	const webKey = random();
-	const directory = {};
-	const ticket = (user, ...accounts) => {
+	const directory: Record<string, object> = {};
+	const ticket = (user: string, ...accounts: string[]) => {
 		const value = random();
 		directory[hash(value)] = {
 			user, expires: Date.now() + 900_000, accounts: accounts.map((id) => ({ id, generation: '0' }))
@@ -38,13 +60,13 @@ export async function runtime() {
 	const worker = join(built, 'worker');
 	const settings = JSON.parse(readFileSync('wrangler.jsonc', 'utf8'));
 	const { services, vars } = settings.env.integration;
-	function options(connected) {
+	function options(connected: boolean) {
 		return convertV4MiniflareOptions({
 			host: '127.0.0.1', port: 0, cf: false, resourcePersistencePath: persist,
 			workers: [{
 				name: settings.name, compatibilityDate: settings.compatibility_date,
 				modulesRoot: worker,
-				modules: ['index.js', ...readdirSync(worker, { recursive: true }).filter((f) => f.endsWith('.js') && f !== 'index.js')]
+				modules: ['index.js', ...readdirSync(worker, { recursive: true, encoding: 'utf8' }).filter((f) => f.endsWith('.js') && f !== 'index.js')]
 					.map((file) => ({ type: 'ESModule', path: join(worker, file) })),
 				bindings: { ...vars, WEB_KEY: webKey, GANNET_ACCESS: JSON.stringify(directory) },
 				serviceBindings: connected ? { [services[0].binding]: services[0].service } : {},
@@ -65,13 +87,13 @@ export async function runtime() {
 			}]
 		});
 	}
-	let mf;
+	let mf: Miniflare;
 	async function close() {
 		await mf?.dispose();
 		await provider.close();
 		rmSync(persist, { recursive: true, force: true });
 	}
-	async function system(account, op, data) {
+	async function system(account: string, op: string, data: object) {
 		const target = '/system/' + op;
 		const at = String(Date.now());
 		const nonce = random();
@@ -86,17 +108,17 @@ export async function runtime() {
 		if (!r.ok) throw new Error(`${account} ${op} returned ${r.status}`);
 		return { status: r.status, json: await r.json() };
 	}
-	function stored(account, request) {
-		for (const file of readdirSync(persist, { recursive: true }).filter((s) => s.endsWith('.sqlite'))) {
+	function stored(account: string, request: string) {
+		for (const file of readdirSync(persist, { recursive: true, encoding: 'utf8' }).filter((s) => s.endsWith('.sqlite'))) {
 			const db = new DatabaseSync(join(persist, file), { readOnly: true, readBigInts: true });
 			try {
 				if (!db.prepare("SELECT 1 FROM sqlite_master WHERE name='account'").get()
 					|| db.prepare('SELECT account FROM account').get()?.account !== account) continue;
 				const history = db.prepare(`SELECT e.receipt FROM entry e JOIN entry h ON h.seq=coalesce(e.hold_seq,e.seq)
-					WHERE h.event_key=? AND h.kind IN ('hold','deny') ORDER BY e.seq`).all(request).map((r) => JSON.parse(r.receipt));
+					WHERE h.event_key=? AND h.kind IN ('hold','deny') ORDER BY e.seq`).all(request).map((r) => parseReceipt(String(r.receipt)));
 				for (const r of history) {
 					const row = db.prepare(`SELECT SUM(monthly_available) AS monthly, SUM(wallet_available) AS wallet,
-						SUM(monthly_held) AS mh, SUM(wallet_held) AS wh FROM entry WHERE seq<=?`).get(r.sequence);
+						SUM(monthly_held) AS mh, SUM(wallet_held) AS wh FROM entry WHERE seq<=?`).get(r.sequence) as Record<string, bigint>;
 					// Compare each stored integer to Rust's wire digits. No floating point or price calculation.
 					if (row.monthly !== BigInt(r.balance.monthly.replace('.', '')) || row.wallet !== BigInt(r.balance.wallet.replace('.', ''))
 						|| row.mh + row.wh !== BigInt(r.balance.held.replace('.', ''))
@@ -112,7 +134,7 @@ export async function runtime() {
 	try {
 		mf = new Miniflare(options(true));
 		const base = (await mf.ready).origin;
-		async function reconnect(connected) {
+		async function reconnect(connected: boolean) {
 			await mf.dispose();
 			mf = new Miniflare({ ...options(connected), port: Number(new URL(base).port) });
 			await mf.ready;
@@ -122,7 +144,7 @@ export async function runtime() {
 			['east', 'ana', 'ben', '20.000000000000'],
 			['west', 'cy', 'ben', '0.000000004800'],
 			['interruptions', 'ana', 'dev', '9007.199254740995']
-		]) {
+		] as const) {
 			await system(id, 'create', { owner, kind: member ? 'team' : 'personal', name: member ? 'Acme Robotics' : 'Personal' });
 			if (member) await system(id, 'members/add', { by: owner, user: member, role: 'member' });
 			await system(id, 'ledger/credit', { event: 'initial', credit: { source: 'monthly', amount } });

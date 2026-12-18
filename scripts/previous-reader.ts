@@ -12,7 +12,7 @@ const dir = mkdtempSync(resolve('.svelte-kit/prior-'));
 try {
 	const files = execFileSync('git', ['archive', revision, 'src/lib', 'vendor', 'contract']);
 	execFileSync('tar', ['-xf', '-', '-C', dir], { input: files });
-	const pin = JSON.parse(readFileSync(resolve(dir, 'contract/gannet-contract.pin.json')));
+	const pin = JSON.parse(readFileSync(resolve(dir, 'contract/gannet-contract.pin.json'), 'utf8'));
 	const pkg = resolve(dir, pin.tarball);
 	if (createHash('sha256').update(readFileSync(pkg)).digest('hex') !== pin.sha256) throw Error('Wrong prior pin');
 	execFileSync('tar', ['-xzf', pkg, '-C', dir]);
