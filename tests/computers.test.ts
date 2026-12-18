@@ -74,7 +74,11 @@ test('only allow listed controls, preserving the approved fee text as a ceiling'
 		op: 'fork', request: 'one', source: 'two', max_fee: '0.150000000000', seconds: '3600', account: 'other', fault: 'lost-stop'
 	})) fields.set(k, v);
 	assert.deepEqual(command(fields), { request: 'one', action: { op: 'fork', source: 'two', max_fee: '0.150000000000', seconds: 3600 } });
-	for (const seconds of ['0', '1e2', '604801']) {
+	for (const seconds of ['1', '604800']) {
+		fields.set('seconds', seconds);
+		assert.equal(command(fields).action.op, 'fork');
+	}
+	for (const seconds of ['0', '01', '1e2', '-1', '1.0', '604801', '9007199254740993']) {
 		fields.set('seconds', seconds);
 		assert.throws(() => command(fields));
 	}

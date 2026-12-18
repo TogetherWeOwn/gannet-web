@@ -1,3 +1,4 @@
+import { seatsFrom as positiveInteger } from '../contract.ts';
 import { amount, computerView, identifier, size } from './computer-view.ts';
 import type { Access } from './session.ts';
 
@@ -7,9 +8,10 @@ type Binding = {
 };
 
 function duration(fields: FormData) {
-	const text = String(fields.get('seconds'));
-	if (!/^[1-9]\d{0,5}$/.test(text) || Number(text) > 604800) throw new Error('Invalid duration');
-	return Number(text);
+	const text = fields.get('seconds');
+	const seconds = positiveInteger(typeof text === 'string' ? text : null);
+	if (seconds === null || seconds > 604800) throw new Error('Invalid duration');
+	return seconds;
 }
 
 // The customer authorizes at most the quoted fee. Core rechecks the price, allowance,
