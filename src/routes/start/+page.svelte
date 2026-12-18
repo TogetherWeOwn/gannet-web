@@ -98,6 +98,11 @@
 		<dd>{count(plan.limits.streams)} (hard limit)</dd>
 		<dt>Running machines</dt>
 		<dd>{count(plan.limits.running_machines)} (hard limit)</dd>
+		<dt>Machine starts</dt>
+		<dd>
+			{count(plan.limits.starts.minute)} per minute, {count(plan.limits.starts.hour)} per hour,
+			{count(plan.limits.starts.day)} per day included
+		</dd>
 	</dl>
 </section>
 

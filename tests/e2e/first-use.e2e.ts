@@ -73,6 +73,9 @@ test('all six plans show their own caps and an explicit sale state', async ({ pa
 		);
 		await expect(limits).toContainText(`${count(plan.limits.streams)} (hard limit)`);
 		await expect(limits).toContainText(`${count(plan.limits.running_machines)} (hard limit)`);
+		await expect(limits).toContainText(
+			`${count(plan.limits.starts.minute)} per minute, ${count(plan.limits.starts.hour)} per hour, ${count(plan.limits.starts.day)} per day included`
+		);
 		await expect(page.getByText(plan.supply.note)).toBeVisible();
 	}
 	await page.goto('/');
