@@ -1,0 +1,20 @@
+name: Outcome
+description: A result someone needs. No solution required.
+type: Feature
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Use only synthetic data. Link blocking issues and the resolving PR as native relationships after filing.
+  - type: textarea
+    id: outcome
+    attributes:
+      label: Outcome
+      description: Who needs to do what.
+    validations:
+      required: true
+  - type: textarea
+    id: done-when
+    attributes:
+      label: Done when
+      description: The observable result that proves it, if known.
