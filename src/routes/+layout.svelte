@@ -24,8 +24,9 @@
 		</ul>
 	</nav>
 	<p class="synthetic" data-testid="synthetic-banner">
-		<strong>Simulation.</strong> Prices, limits and receipts are gannet-core's contract examples from
-		<code>{data.source.repository}@{data.source.commit.slice(0, 7)}</code>, price version <code>{data.priceVersion}</code>.
+		<strong>Simulation.</strong> Prices, limits, quotes and receipts are gannet-core's examples from
+		<code>@gannet/contract {data.contract.version}</code> built at <code>{data.contract.commit.slice(0, 7)}</code>{#if !data.contract.reviewed}, an
+			<strong>unreviewed candidate</strong> (gannet-core PRs {data.contract.pullRequests.map((n) => `#${n}`).join(' and ')}){/if}.
 		Capacity and API replies are simulated. Nothing is on sale and no model is called.
 	</p>
 </header>

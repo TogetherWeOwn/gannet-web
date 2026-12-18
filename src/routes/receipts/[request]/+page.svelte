@@ -1,12 +1,16 @@
 <script lang="ts">
 	import Money from '#lib/Money.svelte';
+	import Incompatible from '#lib/Incompatible.svelte';
 	import Scroll from '#lib/Scroll.svelte';
 	import { headline, usd, type Receipt, type Split } from '#lib/contract.ts';
 	import { count, item, METER, STATUS, time } from '#lib/format.ts';
 	import type { PageProps } from './$types';
 
 	let { data }: PageProps = $props();
-	const r = $derived(data.receipt);
+	const history = $derived(data.history.state === 'ok' ? data.history.value : null);
+	const r = $derived(history ? history[history.length - 1] : null);
+	const modelId = $derived(r && r.item.kind === 'model' ? r.item.model : undefined);
+	const modelName = $derived(data.models.find((m) => m.id === modelId)?.name);
 
 	type Story = { tone: 'ok' | 'warn' | 'bad'; note: string; split?: { caption: string; value: Split } };
 
@@ -52,14 +56,8 @@
 
 <h1>Receipt <code>{data.request}</code></h1>
 
-{#if data.incompatible}
-	<div role="alert" class="panel alert" data-testid="incompatible">
-		<p>
-			<strong>This receipt can't be shown.</strong> It doesn't match the receipt contract this site reads, so we won't
-			show a partial or guessed amount.
-		</p>
-		<p><small>{data.incompatible}</small></p>
-	</div>
+{#if data.history.state !== 'ok'}
+	<Incompatible what="receipt history" loaded={data.history} />
 {:else if r && s && head}
 	<p>
 		<span class="state {s.tone}" data-testid="status">{STATUS[r.status]}</span>
@@ -124,10 +122,31 @@
 		<dd><Money amount={r.balance.spendable} /></dd>
 	</dl>
 
+	{#if history && history.length > 1}
+		<h2 id="history-heading">History</h2>
+		<Scroll labelledby="history-heading">
+			<table data-testid="history">
+				<thead>
+					<tr><th scope="col">Sequence</th><th scope="col">Event</th><th scope="col">Status</th><th scope="col">Amount</th></tr>
+				</thead>
+				<tbody>
+					{#each history as h (h.sequence)}
+						<tr>
+							<th scope="row">{h.sequence}</th>
+							<td><code>{h.event}</code></td>
+							<td>{STATUS[h.status]}</td>
+							<td>{headline(h).label}: <Money amount={headline(h).amount} /></td>
+						</tr>
+					{/each}
+				</tbody>
+			</table>
+		</Scroll>
+	{/if}
+
 	<h2>Details</h2>
 	<dl class="facts" data-testid="details">
 		<dt>Item</dt>
-		<dd>{#if data.modelName}{data.modelName} {/if}<code>{item(r.item)}</code></dd>
+		<dd>{#if modelName}{modelName} {/if}<code>{item(r.item)}</code></dd>
 		<dt>Price version</dt>
 		<dd><code>{r.price_version}</code></dd>
 		<dt>Recorded</dt>

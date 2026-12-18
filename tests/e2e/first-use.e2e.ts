@@ -1,13 +1,16 @@
-// T4 · A developer's first visit, on gannet-core contract v1 examples and the simulated API.
+// T4 · A developer's first visit, through the generated gannet-core client and the simulated API.
 import AxeBuilder from '@axe-core/playwright';
 import { expect, test, type Locator, type Page } from '@playwright/test';
 import { execFileSync } from 'node:child_process';
-import { readFileSync } from 'node:fs';
-import { parseCatalog, parseReceipt, type Receipt } from '../../src/lib/contract.ts';
+import { fixtures } from '@gannet/contract';
+import { parseCatalog, parseQuote, parseReceipts, type Receipt } from '../../src/lib/contract.ts';
 
-const catalog = parseCatalog(JSON.parse(readFileSync('contract/gannet-core-v1/catalog.json', 'utf8')));
+const files: Readonly<Record<string, string>> = fixtures['1.1.0'];
+const catalog = parseCatalog(files['catalog.json']);
+const plans = catalog.plans!;
+const quote = (tier: string, seats: number) => parseQuote(files[`quotes/${tier}x${seats}.json`]);
+const latest = (request: string) => parseReceipts(files[`receipts/${request}.json`]).at(-1)!;
 const count = (n: number) => n.toLocaleString('en-US');
-const planId = (seat: string) => seat.split('.')[0];
 const escape = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 // A term and its value in a definition list, whatever whitespace the browser puts between them.
 const fact = (term: string, value: string) => new RegExp(`${escape(term)}\\s*${escape(value)}`);
@@ -20,7 +23,7 @@ async function tabTo(page: Page, target: Locator) {
 	throw new Error(`Tab never reached ${target}`);
 }
 
-function run(command: string): { status: number; body: Record<string, any> } {
+function run(command: string): { status: number; body: any } {
 	const out = execFileSync('bash', ['-c', `${command} -w '\\n%{http_code}'`], { encoding: 'utf8' });
 	const lines = out.trimEnd().split('\n');
 	return { status: Number(lines.pop()), body: JSON.parse(lines.join('\n')) };
@@ -38,23 +41,37 @@ async function expectBalance(page: Page, balance: Receipt['balance']) {
 	expect(await amounts(page.getByTestId('balance'))).toEqual([balance.monthly, balance.wallet, balance.held, balance.spendable]);
 }
 
-test('price, limits and capacity, then the command, its request, cost and balance on the receipt', async ({ page }) => {
-	await page.goto('/start?plan=20&model=deepseek-v4.1-flash-1214');
+async function expectQuote(page: Page, tier: string, seats: number) {
+	const q = quote(tier, seats);
+	const limits = page.getByTestId('limits');
+	expect(await amounts(limits)).toEqual([q.price, q.monthly_credit]);
+	await expect(limits).toContainText(fact('Seats', count(q.seats)));
+	await expect(limits).toContainText(fact('Calls per minute', `${count(q.limits.calls_per_minute)} base`));
+	await expect(limits).toContainText(fact('Tokens per minute', `${count(q.limits.tokens_per_minute)} base`));
+	await expect(limits).toContainText(fact('Live streams', count(q.limits.streams)));
+	await expect(limits).toContainText(fact('Running machines', count(q.limits.computers)));
+	await expect(limits).toContainText(fact('Saved slots', count(q.limits.saved_slots)));
+	const s = q.limits.starts;
+	await expect(limits).toContainText(`${count(s.per_minute)} per minute, ${count(s.per_hour)} per hour, ${count(s.per_day)} per day`);
+}
+
+test('quote, price, capacity and bursts, then the command, its request, cost and balance on the receipt', async ({ page }) => {
+	await page.goto('/start?plan=usd20&model=deepseek-v4.1-flash-1214');
 	const banner = page.getByTestId('synthetic-banner');
-	await expect(banner).toContainText('TogetherWeOwn/gannet-core@b14ab82');
-	await expect(banner).toContainText('2026-12-18');
+	await expect(banner).toContainText('@gannet/contract 1.1.0');
+	await expect(banner).toContainText('e38b429');
+	await expect(banner).toContainText('unreviewed candidate');
 
 	const model = catalog.models.find((m) => m.id === 'deepseek-v4.1-flash-1214')!;
 	expect(await amounts(page.getByTestId('price'))).toEqual([model.input, model.output, model.cached]);
 	await expect(page.getByTestId('price')).toContainText('$0.095 per million tokens');
-	await expect(page.getByTestId('price')).toContainText('$0.0048 per million tokens');
 	await expect(page.getByTestId('price')).toContainText(fact('Context and capability', 'Not published'));
 
-	const limits = page.getByTestId('limits');
-	await expect(limits).toContainText('$20.00');
-	await expect(limits).toContainText('5 base');
-	await expect(limits).toContainText('500,000 base');
-	await expect(limits).toContainText(fact('Ceilings with paid bursts', 'Pending from gannet-core'));
+	await expectQuote(page, 'usd20', 1);
+	await expect(page.getByTestId('ceilings')).toContainText(fact('Calls per minute', '15'));
+	await expect(page.getByTestId('ceilings')).toContainText('3 per minute, 18 per hour, 48 per day');
+	await expect(page.getByTestId('burst')).toContainText('Paid bursts are off by default');
+	await expect(page.getByTestId('burst')).toContainText('×1.00, ×1.10, ×1.25, ×1.50');
 	await expect(page.getByText('Not qualified', { exact: true })).toBeVisible();
 	await expect(page.getByTestId('capacity')).toContainText('Simulated: capacity available');
 	await noHorizontalScroll(page);
@@ -70,29 +87,30 @@ test('price, limits and capacity, then the command, its request, cost and balanc
 	expect(await amounts(page.getByTestId('headline'))).toEqual([body.gannet.receipt.amount]);
 	await expectBalance(page, body.gannet.receipt.balance);
 	await expect(page.getByTestId('lines')).toContainText('26,310');
-	await expect(page.getByTestId('lines')).toContainText('$0.0099978');
+	await expect(page.getByTestId('history')).toContainText(/4\s*req-settled\s*Held/);
+	await expect(page.getByTestId('history')).toContainText(/5\s*evt-settled\s*Settled/);
 	await noHorizontalScroll(page);
 });
 
-// Every Rust receipt example: run its command, then check the receipt page shows the same request, cost and balance.
+// Every Rust receipt history: run its command, then check the receipt page shows the same request, cost and balance.
 const STATES = [
-	['settled', 'req-settled', 200, 'Settled', 'Charged: $0.01'],
-	['held', 'req-held', 202, 'Held', 'Held: $0.01'],
-	['pending', 'req-pending', 202, 'Pending', 'Held while usage is reconciled: $0.05'],
-	['denied', 'req-denied', 402, 'Denied', 'Required: $100.00'],
-	['released', 'req-released', 503, 'Released', 'Released: $0.10'],
-	['settled-split', 'req-split', 200, 'Settled', 'Charged: $1.00'],
-	['corrected', 'req-corrected', 200, 'Corrected', 'Refunded: $0.00076']
+	['req-settled', 200, 'Settled', 'Charged: $0.01'],
+	['req-held', 202, 'Held', 'Held: $0.01'],
+	['req-pending', 202, 'Pending', 'Held while usage is reconciled: $0.05'],
+	['req-denied', 402, 'Denied', 'Required: $100.00'],
+	['req-released', 503, 'Released', 'Released: $0.10'],
+	['req-split', 200, 'Settled', 'Charged: $1.00'],
+	['req-corrected', 200, 'Corrected', 'Refunded: $0.00076']
 ] as const;
 
-for (const [file, request, http, label, headline] of STATES) {
+for (const [request, http, label, headline] of STATES) {
 	test(`${label.toLowerCase()} ${request}: command, request, cost and balance`, async ({ page }) => {
-		const expected = parseReceipt(JSON.parse(readFileSync(`contract/gannet-core-v1/fixtures/${file}.json`, 'utf8')));
+		const expected = latest(request);
 		await page.goto('/start');
 		const { status, body } = run(await page.getByTestId(`example-${request}`).innerText());
 		expect(status).toBe(http);
-		// The corrected example is fetched as the raw Rust receipt; the others come back as API replies.
-		const reply = request === 'req-corrected' ? { request: body.request, balance: body.balance } : body.gannet.receipt;
+		// The corrected example is read back through the receipts API; the others come back as replies.
+		const reply = request === 'req-corrected' ? body.at(-1) : body.gannet.receipt;
 		expect(reply.request).toBe(request);
 		expect(reply.balance).toEqual(expected.balance);
 
@@ -108,7 +126,7 @@ for (const [file, request, http, label, headline] of STATES) {
 		}
 		if (expected.status === 'corrected') {
 			await expect(page.getByTestId('headline')).toContainText('evt-corrected-settle (sequence 12)');
-			expect(body.refunded.total).toBe('0.000760000000');
+			expect(reply.refunded.total).toBe('0.000760000000');
 		}
 		if (request === 'req-split') {
 			expect(await amounts(page.getByTestId('split'))).toEqual(['0.930000000000', '0.070000000000', '1.000000000000']);
@@ -117,39 +135,59 @@ for (const [file, request, http, label, headline] of STATES) {
 	});
 }
 
-test('all six plans show their own Rust limits and explicit pending and supply states', async ({ page }) => {
-	expect(catalog.tiers).toHaveLength(6);
-	for (const tier of catalog.tiers) {
-		await page.goto(`/start?plan=${planId(tier.seat_price)}`);
-		const limits = page.getByTestId('limits');
-		expect((await amounts(limits))[0]).toBe(tier.monthly_credit);
-		await expect(limits).toContainText(`${count(tier.calls_per_minute)} base`);
-		await expect(limits).toContainText(`${count(tier.tokens_per_minute)} base`);
-		await expect(limits).toContainText(fact('Live streams', count(tier.streams)));
-		await expect(limits).toContainText(fact('Running machines', count(tier.computers)));
-		await expect(limits).toContainText(fact('Saved slots', count(tier.saved_slots)));
-		await expect(limits).toContainText(fact('Machine starts', 'Pending from gannet-core'));
+test('all six plans: Rust quotes, ceilings, features and supply states', async ({ page }) => {
+	expect(plans.map((p) => p.id)).toEqual(['usd20', 'usd100', 'usd250', 'usd500', 'usd1000', 'usd2000']);
+	for (const plan of plans) {
+		await page.goto(`/start?plan=${plan.id}`);
+		await expectQuote(page, plan.id, 1);
+		await expect(page.getByTestId('ceilings')).toContainText(fact('Tokens per minute', count(plan.ceilings.tokens_per_minute)));
 	}
 	await page.goto('/');
-	for (const tier of catalog.tiers) {
-		const row = page.locator(`tr[data-plan="${planId(tier.seat_price)}"]`);
-		expect(await amounts(row)).toEqual([tier.seat_price, tier.monthly_credit]);
+	for (const plan of plans) {
+		const row = page.locator(`tr[data-plan="${plan.id}"]`);
+		expect(await amounts(row)).toEqual([plan.seat_price, plan.monthly_credit]);
 		await expect(row).toContainText('Not qualified');
+		await expect(page.locator(`tr[data-ceilings="${plan.id}"]`)).toContainText(count(plan.ceilings.calls_per_minute));
 	}
+	await expect(page.locator('tr[data-ceilings="usd2000"]')).toContainText('Priority support');
 	for (const model of catalog.models) {
 		const row = page.locator(`tr[data-model="${model.id}"]`);
 		expect(await amounts(row)).toEqual([model.input, model.output, model.cached]);
 		await expect(row).toContainText('Not published');
-		await expect(row).toContainText('Not qualified');
 	}
-	for (const machine of catalog.machines) {
-		expect(await amounts(page.locator(`tr[data-machine="${machine.size}"]`))).toEqual([machine.hourly]);
-	}
-	await expect(page.getByTestId('pending-from-core')).toContainText('Paid burst price bands');
+	const bands = page.getByTestId('burst-bands');
+	for (const band of catalog.burst!.bands) await expect(bands).toContainText(fact(`×${band.ratio_up_to}`, `×${band.price_multiplier}`));
+	await expect(page.getByTestId('price-version')).toHaveText('2026-12-18');
+	await expect(page.getByTestId('pending-from-core')).toContainText('Extra snapshot fee');
 	await noHorizontalScroll(page);
 });
 
-test('keyboard only: pricing to price and limits to receipt', async ({ page, isMobile }) => {
+test('seat quotes come from Rust; other seat counts are refused, never computed', async ({ page }) => {
+	for (const [tier, seats] of [['usd20', 5], ['usd20', 20], ['usd100', 6], ['usd2000', 3]] as const) {
+		await page.goto(`/start?plan=${tier}&seats=${seats}`);
+		await expectQuote(page, tier, seats);
+	}
+	await page.goto('/start?plan=usd250&seats=3');
+	await expect(page.getByTestId('incompatible')).toContainText('quote_not_simulated');
+	await expect(page.getByTestId('limits')).toHaveCount(0);
+	for (const seats of ['0', '9007199254740992', '1.5', 'two']) {
+		await page.goto(`/start?plan=usd20&seats=${seats}`);
+		await expect(page.getByTestId('seats-error')).toContainText('Nothing was quoted');
+		await expect(page.getByLabel('Seats')).toHaveAttribute('aria-invalid', 'true');
+	}
+});
+
+test('the 1.0.0 catalog still reads, with plans, quotes and bursts marked pending', async ({ page }) => {
+	await page.goto('/?sim=contract-1.0.0');
+	await expect(page.locator('tr[data-plan="20"]')).toContainText('Pending from gannet-core');
+	await expect(page.getByTestId('burst-bands')).toHaveCount(0);
+	const pending = page.getByTestId('pending-from-core');
+	await expect(pending).toContainText('Seat quotes');
+	await expect(pending).toContainText('Paid burst price bands');
+	await noHorizontalScroll(page);
+});
+
+test('keyboard only: pricing to quote to receipt', async ({ page, isMobile }) => {
 	test.skip(isMobile, 'keyboard journey runs on the desktop project');
 	await page.goto('/');
 	await tabTo(page, page.getByRole('link', { name: 'Plan your first request' }));
@@ -158,14 +196,17 @@ test('keyboard only: pricing to price and limits to receipt', async ({ page, isM
 
 	await tabTo(page, page.getByLabel('Plan'));
 	await page.keyboard.press('ArrowDown');
+	await tabTo(page, page.getByLabel('Seats'));
+	await page.keyboard.press('ControlOrMeta+a');
+	await page.keyboard.type('6');
 	await tabTo(page, page.getByLabel('Model'));
 	await page.keyboard.press('ArrowDown');
 	await page.keyboard.press('ArrowDown');
 	await tabTo(page, page.getByRole('button', { name: 'Show price and limits' }));
 	await page.keyboard.press('Enter');
-	await expect(page).toHaveURL(/plan=100&model=qwen3\.8-27b/);
+	await expect(page).toHaveURL(/plan=usd100&seats=6&model=qwen3\.8-27b/);
 	await expect(page.getByTestId('price')).toContainText('$1.97 per million tokens');
-	await expect(page.getByTestId('limits')).toContainText('15 base');
+	await expectQuote(page, 'usd100', 6);
 	await expect(page.getByTestId('capacity')).toContainText('Simulated: capacity available');
 
 	const { status, body } = run(await page.getByTestId('command').innerText());
@@ -206,11 +247,12 @@ test.describe('without JavaScript', () => {
 		await expect(page.getByRole('link', { name: 'Try again' })).toHaveAttribute('href', /sim=failure/);
 	});
 
-	test('choosing a plan and looking up a receipt work as plain forms', async ({ page }) => {
+	test('choosing a plan and seats and looking up a receipt work as plain forms', async ({ page }) => {
 		await page.goto('/start');
-		await page.getByLabel('Plan').selectOption('2000');
+		await page.getByLabel('Plan').selectOption('usd2000');
+		await page.getByLabel('Seats').fill('3');
 		await page.getByRole('button', { name: 'Show price and limits' }).click();
-		await expect(page.getByTestId('limits')).toContainText('100 base');
+		await expectQuote(page, 'usd2000', 3);
 		await page.goto('/receipts');
 		await page.getByLabel('Request ID').fill('req-denied');
 		await page.getByRole('button', { name: 'Find receipt' }).click();
@@ -243,7 +285,7 @@ test('capacity service failure shows an alert and a retry', async ({ page }) => 
 	await expect(alert.getByRole('link', { name: 'Try again' })).toHaveAttribute('href', /sim=failure/);
 });
 
-test('API failure states from the simulation', async ({ baseURL }) => {
+test('API failure states from the simulation, with Rust error bodies on the read API', async ({ baseURL }) => {
 	const key = `-H 'Authorization: Bearer gnt_sim_public_placeholder'`;
 	const json = `-H 'Content-Type: application/json'`;
 	const chat = `curl -sS -X POST ${baseURL}/sim/v1/chat/completions ${json}`;
@@ -254,20 +296,20 @@ test('API failure states from the simulation', async ({ baseURL }) => {
 	expect([failure.status, failure.body.error.type]).toEqual([503, 'service_unavailable']);
 	const unknown = run(`${chat} ${key} -d '{"model":"gpt-unknown"}'`);
 	expect([unknown.status, unknown.body.error.type]).toEqual([404, 'model_not_found']);
-	const noExample = run(`${chat} ${key} -H 'Gannet-Simulate: corrected' ${ds}`);
-	expect([noExample.status, noExample.body.error.type]).toEqual([400, 'no_simulation_example']);
 	const size = run(`curl -sS -X POST ${baseURL}/sim/v1/machines ${key} ${json} -d '{"size":"huge"}'`);
 	expect([size.status, size.body.error.type]).toEqual([404, 'size_not_found']);
-	const missing = run(`curl -sS ${baseURL}/sim/v1/receipts/req-nope ${key}`);
-	expect(missing.status).toBe(404);
+	const missing = run(`curl -sS ${baseURL}/sim/v1/receipts/req-nope`);
+	expect([missing.status, missing.body]).toEqual([404, JSON.parse(files['errors/unknown-request.json'])]);
+	const seats = run(`curl -sS '${baseURL}/sim/v1/plans/usd20/quote?seats=0'`);
+	expect([seats.status, seats.body]).toEqual([400, JSON.parse(files['errors/invalid-seats.json'])]);
+	const q = run(`curl -sS '${baseURL}/sim/v1/plans/usd20/quote?seats=5'`);
+	expect([q.status, q.body]).toEqual([200, JSON.parse(files['quotes/usd20x5.json'])]);
 });
 
-test('an incompatible receipt is refused, never half shown', async ({ page, baseURL }) => {
-	const raw = run(`curl -sS ${baseURL}/sim/v1/receipts/req-incompatible -H 'Authorization: Bearer gnt_sim_public_placeholder'`);
-	expect(raw.body.charged.total).toBeUndefined();
-	await page.goto('/receipts/req-incompatible');
-	await expect(page.getByTestId('incompatible')).toContainText("This receipt can't be shown");
-	await expect(page.getByTestId('incompatible')).toContainText('receipt.charged: Instance does not have required property "total"');
+test("a receipt history with an unsafe integer is refused, never half shown", async ({ page }) => {
+	await page.goto('/receipts/req-damaged');
+	await expect(page.getByTestId('incompatible')).toContainText("This receipt history can't be shown");
+	await expect(page.getByTestId('incompatible')).toContainText('$[1].sequence: expected an integer within ±(2^53 - 1)');
 	await expect(page.getByTestId('balance')).toHaveCount(0);
 	await expect(page.locator('data')).toHaveCount(0);
 });
@@ -280,13 +322,16 @@ test('unknown receipt is a clear 404', async ({ page }) => {
 
 const AXE_PAGES = [
 	['/', 'pricing'],
+	['/?sim=contract-1.0.0', 'pricing-contract-1.0.0'],
 	['/start', 'start'],
+	['/start?plan=usd250&seats=3', 'start-quote-not-simulated'],
+	['/start?seats=0', 'start-invalid-seats'],
 	['/start?sim=no-capacity', 'start-no-capacity'],
 	['/start?sim=failure', 'start-service-failure'],
 	['/start?model=kimi-k3.1-pro', 'start-unqualified'],
 	['/receipts', 'receipts'],
-	...STATES.map(([, request, , label]) => [`/receipts/${request}`, `receipt-${label.toLowerCase()}-${request}`] as const),
-	['/receipts/req-incompatible', 'receipt-incompatible'],
+	...STATES.map(([request, , label]) => [`/receipts/${request}`, `receipt-${label.toLowerCase()}-${request}`] as const),
+	['/receipts/req-damaged', 'receipt-incompatible'],
 	['/receipts/req-does-not-exist', 'receipt-not-found']
 ] as const;
 

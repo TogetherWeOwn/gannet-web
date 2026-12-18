@@ -1,7 +1,7 @@
 // The simulated API. It replays gannet-core's receipt examples and never computes a price.
 // M6 replaces it with the real gateway and compares request, cost and balance against the ledger.
 import { headline, type ModelPrice, type Receipt } from '../contract.ts';
-import { catalog, rawReceipt, receipt, receipts } from './core.ts';
+import { catalog, latest } from './core.ts';
 
 export const SIM_KEY = 'gnt_sim_public_placeholder';
 
@@ -60,7 +60,7 @@ export function simCall(r: Receipt): SimCall {
 	};
 }
 
-export const simCalls = (): SimCall[] => receipts().map(simCall);
+export const simCalls = (): SimCall[] => latest().map(simCall);
 
 export function curl(origin: string, call: Omit<SimCall, 'request' | 'status'>): string {
 	const lines = [`curl -sS ${call.method === 'GET' ? '' : '-X POST '}${origin}${call.path}`, `-H 'Authorization: Bearer ${SIM_KEY}'`];
@@ -85,11 +85,7 @@ const HTTP_STATUS: Record<Receipt['status'], number> = {
 	corrected: 200
 };
 
-function respond(request: string, origin: string): SimResponse {
-	const found = receipt(request);
-	if (found === undefined) return error(404, 'receipt_not_found', `No receipt for request ${request}.`);
-	if (found.state === 'incompatible') return error(502, 'incompatible_receipt', found.detail);
-	const r = found.value;
+function respond(r: Receipt, origin: string): SimResponse {
 	const head = headline(r);
 	const failure =
 		r.status === 'denied'
@@ -129,10 +125,10 @@ const unauthorized = () => error(401, 'invalid_api_key', 'Unknown or revoked key
 
 // Without a Gannet-Simulate header the reply is the settled example, or the only state Rust has an example for.
 function replay(match: (r: Receipt) => boolean, simulate: string | null, what: string, origin: string): SimResponse {
-	const candidates = receipts().filter(match);
+	const candidates = latest().filter(match);
 	const outcome = simulate ?? (candidates.find((c) => c.status === 'settled') ?? candidates[0])?.status ?? 'settled';
 	const r = candidates.find((c) => c.status === outcome);
-	if (r) return respond(r.request, origin);
+	if (r) return respond(r, origin);
 	const known = candidates.map((c) => c.status).join(', ') || 'none';
 	return error(400, 'no_simulation_example', `gannet-core has no ${outcome} example for ${what}. Examples: ${known}.`);
 }
@@ -161,11 +157,4 @@ export function simulateMachine(authorization: string | null, simulate: string |
 	const machine = catalog.machines.find((m) => m.size === size);
 	if (!machine) return error(404, 'size_not_found', `No machine size ${String(size)}.`);
 	return replay((r) => r.item.kind === 'machine' && r.item.size === machine.size, simulate, `${machine.size} machines`, origin);
-}
-
-export function simulateReceipt(authorization: string | null, request: string): SimResponse {
-	if (!authorized(authorization)) return unauthorized();
-	const value = rawReceipt(request);
-	if (value === undefined) return error(404, 'receipt_not_found', `No receipt for request ${request}.`);
-	return { status: 200, body: value as Record<string, unknown> };
 }

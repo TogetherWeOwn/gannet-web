@@ -1,25 +1,10 @@
-// The boundary for gannet-core contract v1. Validation uses the vendored schemas that Rust generates,
-// and the types are generated from the same schemas, so this file holds no schema of its own.
-import { Validator, type Schema } from '@cfworker/json-schema';
-import catalogSchema from '../../contract/gannet-core-v1/catalog.schema.json' with { type: 'json' };
-import receiptSchema from '../../contract/gannet-core-v1/receipt.schema.json' with { type: 'json' };
-import type { Catalog } from './contract/catalog.gen.ts';
-import type { Amount, Receipt } from './contract/receipt.gen.ts';
+// The web boundary for @gannet/contract, the decoders and client gannet-core generates. The package
+// decodes every response from its text; this file adds only the amount range check and formatting.
+import * as core from '@gannet/contract';
+import type { Amount, Catalog, Quote, Receipt, Receipts } from '@gannet/contract';
 
-export type { Catalog, MachineSize, ModelPrice, ModelStatus, Tier } from './contract/catalog.gen.ts';
-export type { Amount, Item, Line, Meter, Receipt, Split } from './contract/receipt.gen.ts';
-
-export type ContractFailure = 'version' | 'unsafe_integer' | 'amount_range' | 'schema';
-
-export class ContractError extends Error {
-	readonly kind: ContractFailure;
-	readonly path: string;
-	constructor(kind: ContractFailure, path: string, message: string) {
-		super(`${path}: ${message}`);
-		this.kind = kind;
-		this.path = path;
-	}
-}
+export { ApiError, ContractError, version } from '@gannet/contract';
+export type * from '@gannet/contract';
 
 const AMOUNT = /^0*(\d+)\.(\d{12})$/;
 const MAX_WHOLE = '9223372';
@@ -30,47 +15,47 @@ function aboveMax(whole: string, fraction: string): boolean {
 	return whole === MAX_WHOLE ? fraction > MAX_FRACTION : whole > MAX_WHOLE;
 }
 
-// JSON.parse rounds any integer past 2^53 - 1 to a float that is still an integer but not a safe one,
-// so refusing those refuses every integer that may have been rounded. Fractions are left to the schema.
-function refuseInexact(value: unknown, path: string): void {
-	if (typeof value === 'number') {
-		if (!Number.isFinite(value) || (Number.isInteger(value) && !Number.isSafeInteger(value))) {
-			throw new ContractError('unsafe_integer', path, `${value} is not an exact integer, refused rather than rounded`);
-		}
-	} else if (typeof value === 'string') {
-		const m = AMOUNT.exec(value);
-		if (m && aboveMax(m[1], m[2])) throw new ContractError('amount_range', path, 'amount above 9223372.036854775807');
-	} else if (Array.isArray(value)) {
-		value.forEach((v, i) => refuseInexact(v, `${path}[${i}]`));
-	} else if (typeof value === 'object' && value !== null) {
-		for (const [k, v] of Object.entries(value)) refuseInexact(v, `${path}.${k}`);
-	}
+function rangeError(path: string): core.ContractError {
+	const error = Object.create(core.ContractError.prototype) as core.ContractError;
+	Object.assign(error, { name: 'ContractError', path, expected: 'an amount at most 9223372.036854775807' });
+	error.message = `${path}: expected ${error.expected}`;
+	return error;
 }
 
-const COMPOSITE = new Set(['$ref', 'properties', 'items', 'oneOf', 'anyOf', 'allOf']);
+// The contract documents 9223372.036854775807 as the largest amount, but the 1.1.0 decoders accept more.
+function inRange<T>(value: T, path = '$'): T {
+	if (typeof value === 'string') {
+		const m = AMOUNT.exec(value);
+		if (m && aboveMax(m[1], m[2])) throw rangeError(path);
+	} else if (Array.isArray(value)) {
+		value.forEach((v, i) => inRange(v, `${path}[${i}]`));
+	} else if (typeof value === 'object' && value !== null) {
+		for (const [k, v] of Object.entries(value)) inRange(v, `${path}.${k}`);
+	}
+	return value;
+}
 
-function admitter<T>(schema: unknown, contract: string, label: string): (value: unknown) => T {
-	const validator = new Validator(schema as Schema, '2020-12', false);
-	return (value) => {
-		const found = (value as { contract?: unknown } | null)?.contract;
-		if (found !== contract) {
-			throw new ContractError('version', `${label}.contract`, `expected ${contract}, got ${JSON.stringify(found)}`);
-		}
-		refuseInexact(value, label);
-		const result = validator.validate(value);
-		if (!result.valid) {
-			// Report the innermost failed rule: for a status union that is the branch the receipt claims to be.
-			const leaf = result.errors
-				.filter((e) => !COMPOSITE.has(e.keyword))
-				.reduce((a, b) => (b.keywordLocation.length > a.keywordLocation.length ? b : a));
-			throw new ContractError('schema', label + leaf.instanceLocation.slice(1).replace(/\/(\d+)(?=\/|$)/g, '[$1]').replaceAll('/', '.'), leaf.error);
-		}
-		return value as T;
+export const parseCatalog = (text: string): Catalog => inRange(core.parseCatalog(text));
+export const parseQuote = (text: string): Quote => inRange(core.parseQuote(text));
+export const parseReceipt = (text: string): Receipt => inRange(core.parseReceipt(text));
+export const parseReceipts = (text: string): Receipts => inRange(core.parseReceipts(text));
+export const parseError = core.parseError;
+
+export function createClient(options: core.ClientOptions): core.Client {
+	const client = core.createClient(options);
+	return {
+		getCatalog: async () => inRange(await client.getCatalog()),
+		getQuote: async (tier, seats) => inRange(await client.getQuote(tier, seats)),
+		listReceipts: async (request) => inRange(await client.listReceipts(request))
 	};
 }
 
-export const parseCatalog = admitter<Catalog>(catalogSchema, 'gannet.catalog.v1', 'catalog');
-export const parseReceipt = admitter<Receipt>(receiptSchema, 'gannet.receipt.v1', 'receipt');
+// A seat count from a form field, without rounding: digits only, and exact as a JavaScript number.
+export function seatsFrom(text: string | null): number | null {
+	if (text === null || !/^[1-9]\d{0,15}$/.test(text)) return null;
+	const seats = Number(text);
+	return Number.isSafeInteger(seats) ? seats : null;
+}
 
 // Formatting only: the digits Rust sent, thousands grouped, trailing zeros trimmed down to cents.
 export function usd(amount: Amount): string {

@@ -1,7 +1,7 @@
-import { json } from '@sveltejs/kit';
-import { simulateReceipt } from '#lib/server/sim.ts';
+import { errorText, receiptsText } from '#lib/server/core.ts';
+import { text } from '#lib/server/text.ts';
 
-export const GET = ({ request, params }) => {
-	const { status, body } = simulateReceipt(request.headers.get('authorization'), params.request);
-	return json(body, { status });
+export const GET = ({ params }) => {
+	const body = receiptsText(params.request);
+	return body === undefined ? text(errorText.unknown_request, 404) : text(body);
 };

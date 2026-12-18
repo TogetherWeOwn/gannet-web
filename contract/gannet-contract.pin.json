@@ -1,0 +1,17 @@
+{
+	"package": "@gannet/contract",
+	"version": "1.1.0",
+	"tarball": "vendor/gannet-contract-1.1.0.tgz",
+	"sha256": "6e4c21413d0ce9c41c9a0b08917394c3f94c7e7cb2ca4df5da90cb7aaa2bc156",
+	"reviewed": false,
+	"source": {
+		"repository": "TogetherWeOwn/gannet-core",
+		"pull_requests": [7, 10],
+		"commit": "e38b4296cceca3ce91d02c1934573e99d1872359",
+		"run": 50250621972,
+		"artifact": 17206601744
+	},
+	"previous_manifest_sha256": {
+		"1.0.0": "9a1718fb7742c62edd00c2759f689a739a36a9c93bb1849e448467cdd1f9431c"
+	}
+}

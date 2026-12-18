@@ -1,13 +1,14 @@
 <script lang="ts">
 	import Money from '#lib/Money.svelte';
 	import Scroll from '#lib/Scroll.svelte';
+	import Incompatible from '#lib/Incompatible.svelte';
 	import { usd } from '#lib/contract.ts';
-	import { count, MODEL_STATUS, NOT_PUBLISHED, NOT_QUALIFIED, PENDING_FROM_CORE, planId, STATUS } from '#lib/format.ts';
+	import { count, factor, MODEL_STATUS, NOT_PUBLISHED, NOT_QUALIFIED, STATUS } from '#lib/format.ts';
 	import type { PageProps } from './$types';
 
 	let { data }: PageProps = $props();
-	const { catalog, plan, model, scenario, capacity } = $derived(data);
-	const plans = $derived(catalog.tiers);
+	const { catalog, plan, quote, model, scenario, capacity } = $derived(data);
+	const plans = $derived(catalog.plans ?? []);
 
 	const SUPPLY = {
 		available: { label: 'Simulated: capacity available', tone: 'ok' },
@@ -21,7 +22,7 @@
 		{ id: 'no-capacity', label: 'No capacity anywhere' },
 		{ id: 'failure', label: 'Capacity service failure' }
 	] as const;
-	const scenarioHref = (id: string) => `?plan=${planId(plan)}&model=${model.id}${id === 'default' ? '' : `&sim=${id}`}`;
+	const scenarioHref = (id: string) => `?plan=${plan.id}&seats=${encodeURIComponent(data.seatsText)}&model=${model.id}${id === 'default' ? '' : `&sim=${id}`}`;
 
 	let copied = $state('');
 	async function copy() {
@@ -37,16 +38,31 @@
 <svelte:head><title>First request · Gannet</title></svelte:head>
 
 <h1>Plan your first request</h1>
-<p>Choose a plan and a model to see the exact price, your limits and current capacity before you spend anything.</p>
+<p>
+	Choose a plan, seats and a model to see gannet-core's quote, your limits and current capacity before you spend
+	anything.
+</p>
 
 <form method="GET" class="panel choose">
 	<div>
 		<label for="plan">Plan</label>
-		<select id="plan" name="plan" value={planId(plan)}>
-			{#each plans as p (p.seat_price)}
-				<option value={planId(p)}>{usd(p.seat_price)} seat ({usd(p.monthly_credit)} credit)</option>
+		<select id="plan" name="plan" value={plan.id}>
+			{#each plans as p (p.id)}
+				<option value={p.id}>{usd(p.seat_price)} seat ({usd(p.monthly_credit)} credit)</option>
 			{/each}
 		</select>
+	</div>
+	<div>
+		<label for="seats">Seats</label>
+		<input
+			id="seats"
+			name="seats"
+			value={data.seatsText}
+			inputmode="numeric"
+			autocomplete="off"
+			aria-describedby={quote === null ? 'seats-error' : undefined}
+			aria-invalid={quote === null ? 'true' : undefined}
+		/>
 	</div>
 	<div>
 		<label for="model">Model</label>
@@ -79,27 +95,66 @@
 </section>
 
 <section aria-labelledby="limits-heading">
-	<h2 id="limits-heading">Your limits on the {usd(plan.seat_price)} seat</h2>
+	<h2 id="limits-heading">Quote for the {usd(plan.seat_price)} seat</h2>
 	<p><span class="state warn">{NOT_QUALIFIED}</span> Supply for this plan is not qualified, so it is not on sale.</p>
-	<dl class="facts" data-testid="limits">
-		<dt>Monthly credit</dt>
-		<dd><Money amount={plan.monthly_credit} /></dd>
+	{#if quote === null}
+		<p role="alert" class="panel alert" id="seats-error" data-testid="seats-error">
+			Enter a whole number of seats from 1 to 9,007,199,254,740,991. Nothing was quoted.
+		</p>
+	{:else if quote.state !== 'ok'}
+		<Incompatible what="quote" loaded={quote} />
+	{:else}
+		{@const q = quote.value}
+		<dl class="facts" data-testid="limits">
+			<dt>Seats</dt>
+			<dd>{count(q.seats)}</dd>
+			<dt>Price per month</dt>
+			<dd><Money amount={q.price} /></dd>
+			<dt>Monthly credit</dt>
+			<dd><Money amount={q.monthly_credit} /></dd>
+			<dt>Calls per minute</dt>
+			<dd>{count(q.limits.calls_per_minute)} base</dd>
+			<dt>Tokens per minute</dt>
+			<dd>{count(q.limits.tokens_per_minute)} base</dd>
+			<dt>Live streams</dt>
+			<dd>{count(q.limits.streams)}</dd>
+			<dt>Running machines</dt>
+			<dd>{count(q.limits.computers)}</dd>
+			<dt>Saved slots</dt>
+			<dd>{count(q.limits.saved_slots)}</dd>
+			<dt>Machine starts</dt>
+			<dd>
+				{count(q.limits.starts.per_minute)} per minute, {count(q.limits.starts.per_hour)} per hour,
+				{count(q.limits.starts.per_day)} per day
+			</dd>
+		</dl>
+		<p><small>Quoted by gannet-core for price version <code>{q.price_version}</code>. This page computes none of it.</small></p>
+	{/if}
+	<h3 id="ceilings-heading">Ceilings for one seat with paid bursts</h3>
+	<dl class="facts" data-testid="ceilings">
 		<dt>Calls per minute</dt>
-		<dd>{count(plan.calls_per_minute)} base</dd>
+		<dd>{count(plan.ceilings.calls_per_minute)}</dd>
 		<dt>Tokens per minute</dt>
-		<dd>{count(plan.tokens_per_minute)} base</dd>
-		<dt>Live streams</dt>
-		<dd>{count(plan.streams)}</dd>
-		<dt>Running machines</dt>
-		<dd>{count(plan.computers)}</dd>
-		<dt>Saved slots</dt>
-		<dd>{count(plan.saved_slots)}</dd>
-		<dt>Ceilings with paid bursts</dt>
-		<dd>{PENDING_FROM_CORE}</dd>
+		<dd>{count(plan.ceilings.tokens_per_minute)}</dd>
 		<dt>Machine starts</dt>
-		<dd>{PENDING_FROM_CORE}</dd>
+		<dd>
+			{count(plan.ceilings.starts.per_minute)} per minute, {count(plan.ceilings.starts.per_hour)} per hour,
+			{count(plan.ceilings.starts.per_day)} per day
+		</dd>
 	</dl>
 </section>
+
+{#if catalog.burst}
+	<section aria-labelledby="burst-heading">
+		<h2 id="burst-heading">Paid bursts</h2>
+		<p data-testid="burst">
+			Paid bursts are <strong>{catalog.burst.enabled_by_default ? 'on' : 'off'}</strong> by default. With them off, a
+			request above your base rate waits. With them on, it costs the model price times
+			{catalog.burst.bands.map((b) => factor(b.price_multiplier)).join(', ')} as your share of the base limit rises to
+			{catalog.burst.bands.map((b) => factor(b.ratio_up_to)).join(', ')}. <a href="/#bursts">See the bands</a>.
+		</p>
+	</section>
+{/if}
 
 <section aria-labelledby="capacity-heading">
 	<h2 id="capacity-heading">Capacity right now</h2>

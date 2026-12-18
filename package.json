@@ -22,17 +22,18 @@
 	},
 	"devDependencies": {
 		"@axe-core/playwright": "4.14.1",
-		"@cfworker/json-schema": "4.1.8",
 		"@playwright/test": "1.65.2",
 		"@sveltejs/adapter-cloudflare": "9.0.1",
 		"@sveltejs/kit": "3.5.0",
 		"@sveltejs/vite-plugin-svelte": "7.3.3",
-		"json-schema-to-typescript": "16.0.0",
 		"playwright-core": "1.65.2",
 		"svelte": "5.60.2",
 		"svelte-check": "4.7.9",
 		"typescript": "6.0.3",
 		"vite": "8.4.1",
 		"wrangler": "4.171.0"
+	},
+	"dependencies": {
+		"@gannet/contract": "file:vendor/gannet-contract-1.1.0.tgz"
 	}
 }
