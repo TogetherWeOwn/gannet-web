@@ -1,10 +1,11 @@
+import { env } from 'cloudflare:workers';
 import { fail, redirect } from '@sveltejs/kit';
 import { access } from '#lib/server/session.ts';
 import { command, computers, intent } from '#lib/server/computers.ts';
 
-export const load = async ({ locals, platform }) => {
+export const load = async ({ locals }) => {
 	const current = access(locals);
-	const result = await computers(platform, current);
+	const result = await computers({ env }, current);
 	if (result.state !== 'ready') return { state: result.state, view: null, request: '', intent: '', fixture: false };
 	const request = crypto.randomUUID();
 	return { ...result, request, intent: await intent(current, request) };
@@ -21,7 +22,7 @@ const refusal = (status: number) => {
 };
 
 export const actions = {
-	default: async ({ request, locals, platform }) => {
+	default: async ({ request, locals }) => {
 		const current = access(locals);
 		const fields = await request.formData();
 		let input;
@@ -33,7 +34,7 @@ export const actions = {
 		if (fields.get('intent') !== await intent(current, input.request)) {
 			return fail(409, { message: 'The account or session changed. Refresh and check your account before continuing.' });
 		}
-		const result = await computers(platform, current, input);
+		const result = await computers({ env }, current, input);
 		if (result.state === 'refused') return fail(result.status, { message: refusal(result.status) });
 		if (result.state !== 'ready') {
 			return fail(503, { message: `No confirmation for request ${input.request}. Check the status or contact support before starting another job.` });

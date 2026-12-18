@@ -2,7 +2,7 @@ import { amount, computerView, identifier, size } from './computer-view.ts';
 import type { Access } from './session.ts';
 
 type Binding = {
-	GANNET_COMPUTERS?: { fetch(request: Request): Promise<Response> };
+	GATEWAY?: { fetch(request: Request): Promise<Response> };
 	GANNET_COMPUTER_KEYS?: string;
 };
 
@@ -59,13 +59,13 @@ function credential(text: string, { account, user }: Access): string {
 }
 
 async function call(env: Binding, access: Access, input?: Command) {
-	const { GANNET_COMPUTERS: service, GANNET_COMPUTER_KEYS: keys } = env;
+	const { GATEWAY: service, GANNET_COMPUTER_KEYS: keys } = env;
 	if (service && keys) {
 		const key = credential(keys, access);
-		const response = await service.fetch(new Request('https://gannet-core/v1/computers', {
+		const response = await service.fetch(new Request('https://gateway.internal/v1/computers', {
 			method: input ? 'POST' : 'GET',
 			headers: { authorization: `Bearer ${key}`, 'content-type': 'application/json' },
-			body: input ? JSON.stringify(input) : undefined,
+			body: input ? JSON.stringify({ ...input, expected_user: access.user.id }) : undefined,
 			redirect: 'error'
 		}));
 		return { response, fixture: false };
@@ -87,7 +87,7 @@ export async function computers(platform: unknown, access: Access, input?: Comma
 		if (response.status >= 400 && response.status < 500) return { state: 'refused', status: response.status } as const;
 		if (response.status !== 200) return { state: 'unknown' } as const;
 		const text = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(await response.arrayBuffer());
-		const view = await computerView(text, core, access.role);
+		const view = await computerView(text, core, access.role, fixture ? undefined : access.user.id);
 		return { state: 'ready', view, fixture } as const;
 	} catch {
 		return { state: 'unknown' } as const;

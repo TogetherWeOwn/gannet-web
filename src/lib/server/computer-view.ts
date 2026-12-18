@@ -56,9 +56,10 @@ function runState(value: unknown) {
 
 // Core embeds rc.4 histories in a compact JSON envelope. Reject lossy numbers and duplicate
 // keys before re-encoding each history for the generated client's ordering and identity checks.
-export async function computerView(text: string, account: string, role: 'owner' | 'member' = 'owner') {
+export async function computerView(text: string, account: string, role: 'owner' | 'member' = 'owner', expectedUser?: string) {
 	const data = object(JSON.parse(text));
 	requireValid(JSON.stringify(data) === text && data.contract === 'gannet.computers.v1' && data.account === account);
+	if (expectedUser !== undefined) requireValid(data.user === expectedUser);
 	const balance = object(data.balance);
 	const starts = object(data.starts);
 	const seen = new Set<string>();
@@ -72,9 +73,23 @@ export async function computerView(text: string, account: string, role: 'owner' 
 		}).listReceipts(id);
 		requireValid(receipts.every(r => r.account === account && r.item.kind === 'machine' && (!machine || machine === r.item.size)));
 		const last = receipts[receipts.length - 1];
+		const fee = amount(row.fee);
+		if (last.status === 'settled') {
+			const fixed = object((row.receipts as unknown[]).at(-1)).computer_fee;
+			if (fee !== '0.000000000000' || fixed !== undefined) {
+				const kind = machine ? 'start' : 'snapshot_day';
+				requireValid(object(fixed)[kind] === fee && Object.keys(object(fixed)).length === 1);
+			}
+			if (machine) {
+				const seconds = instant(row.stop) - instant(row.start);
+				requireValid(seconds === 0 ? last.lines.length === 0 : last.lines.length === 1
+					&& last.lines[0].meter === 'machine_seconds' && last.lines[0].quantity === seconds);
+			} else requireValid(last.lines.length === 0);
+		}
+		if (!machine) requireValid(last.status === 'settled' || last.status === 'corrected');
 		return {
 			id,
-			fee: amount(row.fee),
+			fee,
 			status: last.status,
 			receipts: receipts.map(r => ({ sequence: r.sequence, event: r.event, status: r.status, ...headline(r) }))
 		};

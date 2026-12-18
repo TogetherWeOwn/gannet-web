@@ -19,9 +19,9 @@ test('signed-in account, user and scoped key must all match before dispatch', as
 	const sent: Request[] = [];
 	const service = { fetch: async (req: Request) => {
 		sent.push(req);
-		return Response.json({ ...fixtureView('one'), supplier_secret: 'redact' });
+		return Response.json({ ...fixtureView('one'), user: users.ana, supplier_secret: 'redact' });
 	} };
-	const call = (keys: unknown[]) => computers({ env: { GANNET_COMPUTERS: service, GANNET_COMPUTER_KEYS: JSON.stringify(keys) } }, owner,
+	const call = (keys: unknown[]) => computers({ env: { GATEWAY: service, GANNET_COMPUTER_KEYS: JSON.stringify(keys) } }, owner,
 		{ request: 'one', action: { op: 'create', size: 'default', max_fee: '0.000000000000', seconds: 3600 } });
 	for (const wrong of [
 		[], [binding, binding], [{ ...binding, user: users.fay }], [{ ...binding, account: teams.second }],
@@ -31,9 +31,9 @@ test('signed-in account, user and scoped key must all match before dispatch', as
 	const result = await call([binding]);
 	assert.equal(result.state, 'ready');
 	assert.equal(sent.length, 1);
-	assert.equal(sent[0].url, 'https://gannet-core/v1/computers');
+	assert.equal(sent[0].url, 'https://gateway.internal/v1/computers');
 	assert.equal(sent[0].headers.get('authorization'), 'Bearer ' + key);
-	assert.deepEqual(await sent[0].json(), { request: 'one', action: { op: 'create', size: 'default', max_fee: '0.000000000000', seconds: 3600 } });
+	assert.deepEqual(await sent[0].json(), { expected_user: users.ana, request: 'one', action: { op: 'create', size: 'default', max_fee: '0.000000000000', seconds: 3600 } });
 	assert.doesNotMatch(JSON.stringify(result), /gnt\.|redact|supplier_secret/);
 });
 
@@ -44,6 +44,11 @@ test('withhold the entire view on cross-account, stale, duplicate, incomplete or
 	assert.equal(member.balance.monthly, null);
 	assert.equal(member.runs[0].receipts[1].amount, '0.100000000000');
 	assert.equal(member.runs[0].status, 'pending');
+	await assert.rejects(computerView(text, core, 'member', users.ben));
+	await assert.rejects(computerView(text.replace('"quantity":7200', '"quantity":11'), core));
+	const damage = JSON.parse(text);
+	damage.runs[1].fee = '0.150000000000';
+	await assert.rejects(computerView(JSON.stringify(damage), core));
 	const stale = JSON.parse(text);
 	stale.runs[0].receipts.pop();
 	for (const damaged of [
