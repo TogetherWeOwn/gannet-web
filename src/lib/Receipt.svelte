@@ -55,6 +55,10 @@
 
 <svelte:head><title>Receipt {data.request} · Gannet</title></svelte:head>
 
+{#snippet field(label: string)}
+	{#if integrated}<span class="field" aria-hidden="true">{label}</span>{/if}
+{/snippet}
+
 <h1>Receipt <code>{data.request}</code></h1>
 
 {#if data.history.state !== 'ok'}
@@ -93,7 +97,7 @@
 	{#if r.status === 'settled'}
 		<h2 id="lines-heading">Charges</h2>
 		<Scroll labelledby="lines-heading">
-			<table data-testid="lines">
+			<table class:compact={integrated} data-testid="lines">
 				<thead>
 					<tr>
 						<th scope="col">Meter</th>
@@ -106,9 +110,9 @@
 					{#each r.lines as line (line.meter)}
 						<tr>
 							<th scope="row">{METER[line.meter]}</th>
-							<td>{count(line.quantity)}</td>
-							<td><Money amount={line.unit_price} /> {PER[line.per]}</td>
-							<td><Money amount={line.amount} /></td>
+							<td>{@render field('Quantity')}{count(line.quantity)}</td>
+							<td>{@render field('Unit price')}<Money amount={line.unit_price} /> {PER[line.per]}</td>
+							<td>{@render field('Amount')}<Money amount={line.amount} /></td>
 						</tr>
 					{/each}
 				</tbody>
@@ -132,17 +136,17 @@
 	{#if history && history.length > 1}
 		<h2 id="history-heading">History</h2>
 		<Scroll labelledby="history-heading">
-			<table data-testid="history">
+			<table class:compact={integrated} data-testid="history">
 				<thead>
 					<tr><th scope="col">Sequence</th><th scope="col">Event</th><th scope="col">Status</th><th scope="col">Amount</th></tr>
 				</thead>
 				<tbody>
 					{#each history as h (h.sequence)}
 						<tr>
-							<th scope="row">{h.sequence}</th>
-							<td><code>{h.event}</code></td>
-							<td>{STATUS[h.status]}</td>
-							<td>{headline(h).label}: <Money amount={headline(h).amount} /></td>
+							<th scope="row">{@render field('Sequence')}{h.sequence}</th>
+							<td>{@render field('Event')}<code>{h.event}</code></td>
+							<td>{@render field('Status')}{STATUS[h.status]}</td>
+							<td>{@render field('Amount')}{headline(h).label}: <Money amount={headline(h).amount} /></td>
 						</tr>
 					{/each}
 				</tbody>
@@ -153,7 +157,7 @@
 	<h2>Details</h2>
 	<dl class="facts" data-testid="details">
 		<dt>Item</dt>
-		<dd>{#if modelName}{modelName} {/if}<code>{item(r.item)}</code></dd>
+		<dd>{#if modelName}{modelName}<br />{/if}<code>{item(r.item)}</code></dd>
 		<dt>Price version</dt>
 		<dd><code>{r.price_version}</code></dd>
 		<dt>Recorded</dt>
@@ -174,7 +178,7 @@
 		The simulated API serves the same history:
 	{/if}
 </p>
-<Scroll labelledby="read-heading"><pre class="command"><code data-testid="read-command">{data.command}</code></pre></Scroll>
+<Scroll labelledby="read-heading"><pre class="command" class:wrap={integrated}><code data-testid="read-command">{data.command}</code></pre></Scroll>
 
 <p><a href="/receipts">Find another receipt</a></p>
 {#if integrated}<p><a href="/account">Return to account</a></p>{/if}
@@ -188,5 +192,41 @@
 		background: var(--tint);
 		margin: 0;
 		padding: 0.75rem;
+	}
+	.wrap {
+		white-space: pre-wrap;
+	}
+	.field {
+		display: none;
+	}
+	.compact :global(data) {
+		white-space: nowrap;
+	}
+	@media (max-width: 42rem) {
+		.compact, .compact tbody, .compact tr, .compact td, .compact th {
+			display: block;
+		}
+		.compact thead {
+			position: absolute;
+			width: 1px;
+			height: 1px;
+			overflow: hidden;
+			clip-path: inset(50%);
+		}
+		.compact tbody th {
+			background: var(--tint);
+		}
+		.compact td {
+			border-top: none;
+			padding-block: 0.3rem;
+		}
+		.compact td:last-child {
+			padding-bottom: 0.75rem;
+		}
+		.compact .field {
+			display: inline;
+			font-weight: 600;
+			margin-right: 0.5rem;
+		}
 	}
 </style>

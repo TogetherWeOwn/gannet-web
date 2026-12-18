@@ -93,6 +93,14 @@ async function inspect(page: Page, account: string, token: string, request: stri
 		await page.locator('h1 code').innerText(), (await get(page, 'status').innerText()).toLowerCase(),
 		...(await values(page, 'headline')), ...(await values(page, 'balance'))
 	], [request, latest.status, amount, balance.monthly, balance.wallet, balance.held, balance.spendable]);
+	check(request + ' readable receipt', await page.evaluate(() => [
+		[...document.querySelectorAll('table data')].every((el) => el.getClientRects().length === 1),
+		[...document.querySelectorAll('.table-scroll')].every((el) => el.scrollWidth <= el.clientWidth)
+	]), [true, true]);
+	if (rows.length > 1) {
+		check(request + ' visible history', await values(page, 'history'), rows.map((r) => headline(r).amount));
+		check(request + ' events in order', await get(page, 'history').locator('code').allTextContents(), rows.map((r) => r.event));
+	}
 	const details = await get(page, 'details').innerText();
 	check(request + ' identity', [latest.account, latest.event, latest.price_version, model].every((v) => details.includes(v)), true);
 	const read = await get(page, 'read-command').innerText();
