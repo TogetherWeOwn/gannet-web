@@ -1,0 +1,36 @@
+{
+	"name": "gannet-web",
+	"version": "0.0.1",
+	"private": true,
+	"type": "module",
+	"engines": {
+		"node": ">=24"
+	},
+	"imports": {
+		"#lib/*": "./src/lib/*"
+	},
+	"scripts": {
+		"dev": "vite dev",
+		"build": "wrangler types --check && vite build",
+		"preview": "vite preview --port 4173 --strictPort",
+		"prepare": "svelte-kit sync || echo ''",
+		"check": "wrangler types --check && svelte-kit sync && svelte-check --tsconfig ./tsconfig.json --fail-on-warnings",
+		"contract": "node scripts/check-contract.ts fixtures/v0 fixtures/compatible",
+		"test:contract": "node --test tests/*.test.ts",
+		"test:e2e": "playwright test",
+		"test": "npm run test:contract && npm run build && npm run test:e2e"
+	},
+	"devDependencies": {
+		"@axe-core/playwright": "4.14.1",
+		"@playwright/test": "1.65.2",
+		"@sveltejs/adapter-cloudflare": "9.0.1",
+		"@sveltejs/kit": "3.5.0",
+		"@sveltejs/vite-plugin-svelte": "7.3.3",
+		"playwright-core": "1.65.2",
+		"svelte": "5.60.2",
+		"svelte-check": "4.7.9",
+		"typescript": "6.0.3",
+		"vite": "8.4.1",
+		"wrangler": "4.171.0"
+	}
+}

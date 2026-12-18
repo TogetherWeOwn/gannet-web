@@ -1,0 +1,5 @@
+{
+	"$schema": "./node_modules/wrangler/config-schema.json",
+	"name": "gannet-web",
+	"compatibility_date": "2026-12-01"
+}

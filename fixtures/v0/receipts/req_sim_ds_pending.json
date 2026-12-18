@@ -1,0 +1,28 @@
+{
+	"contract": "gannet.first-use/v0",
+	"synthetic": true,
+	"source": "Synthetic receipt, hand-written to match the approved example rates. Rust produces the real amounts from M1.",
+	"request_id": "req_sim_ds_pending",
+	"status": "pending",
+	"created_at": "2026-12-18T06:00:05Z",
+	"account_id": "acct_sim_demo",
+	"plan_id": "seat_20",
+	"model_id": "deepseek-v4.1-flash-1214",
+	"price_version": "sim-2026-12-18",
+	"balance_after": {
+		"monthly": {
+			"exact": "19.996000",
+			"display": "$19.996000"
+		},
+		"wallet": {
+			"exact": "1.00",
+			"display": "$1.00"
+		}
+	},
+	"pending_amount": {
+		"exact": "0.004000",
+		"display": "$0.004000"
+	},
+	"reason": "The stream stopped after it started and the supplier sent no final usage. Nothing is charged until usage is reconciled.",
+	"remedy": "We reconcile the amount against supplier evidence. Until then this amount stays held and the rest of your balance stays spendable. Contact billing help with this request ID if it stays pending."
+}
