@@ -2,7 +2,10 @@
 
 The server signs `POST /system/billing/owner` on a private `GANNET_BILLING` service binding.
 `GANNET_BILLING_KEY` must match the isolated gateway's owner-only `BILLING_OWNER_KEY`.
-Use the current owner's Core user and account IDs from the Web session.
+Use M6's server session and its private GANNET_ACCESS ticket directory. Web rechecks
+the expiry, account and user before signing the membership generation. Missing,
+ambiguous and expired grants fail closed. The gateway rechecks the owner and
+generation in the account transaction. Keep the system, billing and Web keys distinct.
 The branch provisions no bindings, keys, processor destination or deployment.
 An unconfigured build keeps the rc.4 receipt view. An incomplete binding or a failed
 response hides controls and amounts.

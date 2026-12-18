@@ -1,8 +1,9 @@
-import { error, fail } from '@sveltejs/kit';
+import { fail } from '@sveltejs/kit';
 import { command, plans, readBilling, refusal, revision, transport } from '#lib/server/billing.ts';
+import type { Action } from '#lib/billing.ts';
+import { error } from '@sveltejs/kit';
 import { ledger, receiptScenario } from '#lib/server/ledger.ts';
 import { access } from '#lib/server/session.ts';
-import type { Action } from '#lib/billing.ts';
 
 function owner(locals: App.Locals) {
 	const current = access(locals);
@@ -11,9 +12,9 @@ function owner(locals: App.Locals) {
 }
 
 export const load = async (event) => {
-	const { account, user } = owner(event.locals);
-	const call = transport(event.platform, event.url, account.id);
+	const call = transport(event);
 	if (call) {
+		const { account, user } = owner(event.locals);
 		const unavailable = { state: 'unavailable' } as const;
 		if (!account.core) return unavailable;
 		try {
@@ -26,6 +27,9 @@ export const load = async (event) => {
 			return unavailable;
 		}
 	}
+	// The shared receipt loader remains available without the billing binding.
+	const { account, role } = access(event.locals);
+	if (role !== 'owner') error(404, 'Not found');
 	const l = await ledger(event, account.core, receiptScenario(event.url, account.core));
 	return l.state === 'complete'
 		? { state: l.state, balance: l.balance }
@@ -35,7 +39,7 @@ export const load = async (event) => {
 export const actions = {
 	default: async (event) => {
 		const { account, user } = owner(event.locals);
-		const call = transport(event.platform, event.url, account.id);
+		const call = transport(event);
 		if (!call || !account.core) error(404, 'Not found');
 		let action: Action;
 		let expected: number | undefined;

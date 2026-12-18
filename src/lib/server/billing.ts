@@ -148,15 +148,29 @@ export function command(form: FormData, account: string, by: string): Action {
 }
 
 type Binding = { fetch(request: Request): Promise<Response> };
-type Bindings = { GANNET_BILLING?: Binding; GANNET_BILLING_KEY?: string };
+type Bindings = { GANNET_BILLING?: Binding; GANNET_BILLING_KEY?: string; GANNET_ACCESS?: string };
 
 const hex = (buffer: ArrayBuffer) => Array.from(new Uint8Array(buffer), (b) => b.toString(16).padStart(2, '0')).join('');
 
-async function signedRequest(account: string, by: string, action: Action, secret: string, expected_revision?: number): Promise<Request> {
+// Read the grant from the same private ticket that established the active session.
+// Rust checks its generation again inside the owner transaction after any pool round trip.
+async function generationFor(directory: string, session: string, account: string, by: string) {
+	const [ticket, selected] = session.split('.');
+	if (!/^[a-f0-9]{64}$/.test(ticket) || selected !== account) invalid();
+	const digest = hex(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(ticket)));
+	const entry = record(record(JSON.parse(directory))[digest]);
+	if (entry.user !== by || timestamp(entry.expires) <= Date.now() || !Array.isArray(entry.accounts)) invalid();
+	const grants = entry.accounts.map(record).filter(g => g.id === account);
+	const generation = grants[0]?.generation;
+	if (grants.length !== 1 || typeof generation !== 'string' || !/^(0|[1-9]\d{0,18})$/.test(generation)) invalid();
+	return generation;
+}
+
+async function signedRequest(account: string, by: string, generation: string, action: Action, secret: string, expected_revision?: number): Promise<Request> {
 	const encoder = new TextEncoder();
 	const raw = encoder.encode(secret);
 	if (raw.length < 32) invalid();
-	const body = JSON.stringify({ by, action, expected_revision });
+	const body = JSON.stringify({ by, generation, action, expected_revision });
 	const path = '/system/billing/owner';
 	const at = String(Date.now());
 	const nonce = crypto.randomUUID();
@@ -173,17 +187,20 @@ async function signedRequest(account: string, by: string, action: Action, secret
 	});
 }
 
-export function transport(platform: unknown, url: URL, world: string) {
+export function transport({ platform, locals, url }: { platform?: unknown; locals: App.Locals; url: URL }) {
 	if (typeof __GANNET_TEST_IDENTITY__ === 'boolean' && __GANNET_TEST_IDENTITY__) {
 		const example = url.searchParams.get('billing');
-		if (!example) return null;
+		const world = locals.access?.account.id;
+		if (!example || !world) return null;
 		return async (account: string, _by: string, action: Action, expected?: number) =>
 			(await import('./test/billing.ts')).example(world, account, example, action, expected);
 	}
-	const { GANNET_BILLING: service, GANNET_BILLING_KEY: key } = (platform as { env?: Bindings } | undefined)?.env ?? {};
+	const env = (locals as { integration?: Bindings }).integration ?? (platform as { env?: Bindings } | undefined)?.env;
+	const { GANNET_BILLING: service, GANNET_BILLING_KEY: key, GANNET_ACCESS: directory } = env ?? {};
 	if (!service && !key) return null;
 	return async (account: string, by: string, action: Action, expected?: number) => {
-		if (!service || !key) invalid();
-		return service.fetch(await signedRequest(account, by, action, key, expected));
+		if (!service || !key || !directory || !locals.access) invalid();
+		const generation = await generationFor(directory, locals.access.session, account, by);
+		return service.fetch(await signedRequest(account, by, generation, action, key, expected));
 	};
 }

@@ -9,15 +9,18 @@ import { outcome } from './support/core.ts';
 const key = '00000000-0000-4000-8000-000000000001';
 const account = { core: upgrade.account, id: 'team-one' };
 const user = { id: 'owner-one' };
+const ticket = 'e'.repeat(64);
+const digest = createHash('sha256').update(ticket).digest('hex');
+const grant = { user: user.id, expires: Date.now() + 60_000, accounts: [{ id: account.core, generation: '7' }] };
 const testKey = 'synthetic-only-billing-test-vector';
 const view = { ...upgrade, quote: null };
 const url = new URL('https://web.example/account/billing');
 
-function page(reply: (request: Request) => Promise<Response>, fields: Record<string, string> = {}, role = 'owner') {
-	const env = { GANNET_BILLING_KEY: testKey, GANNET_BILLING: { fetch: reply } };
+function page(reply: (request: Request) => Promise<Response>, fields: Record<string, string> = {}, role = 'owner', entry = grant) {
+	const env = { GANNET_ACCESS: JSON.stringify({ [digest]: entry }), GANNET_BILLING_KEY: testKey, GANNET_BILLING: { fetch: reply } };
 	const body = new URLSearchParams({ account: account.id, by: user.id, ...fields });
 	const request = new Request(url, { method: 'POST', body });
-	return { url, request, platform: { env }, locals: { access: { account, user, role } } } as never;
+	return { url, request, platform: { env }, locals: { access: { account, user, role, session: ticket + '.' + account.core } } } as never;
 }
 
 test('private owner POST signs the exact body, path, caller and account with a new nonce on each retry', async () => {
@@ -35,7 +38,7 @@ test('private owner POST signs the exact body, path, caller and account with a n
 			nonce, createHash('sha256').update(body).digest('hex')].join('\n');
 		assert.equal(request.headers.get('x-gannet-signature'), createHmac('sha256', testKey).update(message).digest('hex'));
 		assert.deepEqual(JSON.parse(body), {
-			by: user.id, expected_revision: 2,
+			by: user.id, generation: '7', expected_revision: 2,
 			action: { op: 'checkout', key, purchase: { kind: 'upgrade', tier: 'usd100' },
 				expected_due: upgrade.quote.due, expected_grant: upgrade.quote.grant, expected_reclaim: upgrade.quote.reclaim }
 		});
@@ -55,6 +58,9 @@ test('a member or a stale tab cannot use an owner command', async () => {
 	let calls = 0;
 	const send = async () => { calls++; return Response.json(view); };
 	const cancel = { op: 'cancel', revision: '2', key };
+	for (const entry of [{ ...grant, user: 'other' }, { ...grant, expires: 0 }, { ...grant, accounts: [] }]) {
+		assert.deepEqual(await load(page(send, {}, 'owner', entry)), { state: 'unavailable' });
+	}
 	assert.equal((await outcome(() => load(page(send, {}, 'member')))).status, 404);
 	assert.equal((await outcome(() => actions.default(page(send, cancel, 'member')))).status, 404);
 	for (const [name, value] of Object.entries({ account: 'different', by: 'different', revision: 'bad', key: '' })) {
@@ -69,7 +75,7 @@ test('Web forwards only owner settings and exact decimal strings, never fee or g
 	const send = async (request: Request) => { posted = await request.json(); return Response.json(view); };
 	const fields = { op: 'configure', revision: '2', key, amount: '15.02', cap: '30.90', grant: '500', fee: '123' };
 	await actions.default(page(send, fields));
-	assert.deepEqual(posted, { by: user.id, expected_revision: 2,
+	assert.deepEqual(posted, { by: user.id, generation: '7', expected_revision: 2,
 		action: { op: 'configure', key, amount: '15.020000000000', cap: '30.900000000000' } });
 	for (const amount of ['15.001', '-15', '1e3', '1,000', 'NaN']) {
 		const result = await actions.default(page(send, { ...fields, amount }));
