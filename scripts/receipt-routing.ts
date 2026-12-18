@@ -56,6 +56,15 @@ try {
 	assert.deepEqual(failures, []);
 	assert.equal(malformed.status, 404);
 	assert.deepEqual(calls, []);
+	for (const [path, init, status] of [
+		['/v1/receipts/__route.js', {}, 401],
+		['/v1/chat', { method: 'POST', headers: { authorization: 'Bearer fixture', origin: 'https://other.invalid' }, body: 'form' }, 403],
+		['/v1/ledger/hold', { method: 'POST', headers: { authorization: 'Bearer fixture' } }, 404]
+	] as const) {
+		const r = await fetch(baseUrl + path, init);
+		assert.deepEqual([r.status, r.headers.get('cache-control'), calls], [status, 'no-store', []]);
+		console.log(JSON.stringify({ path, expected: status, actual: r.status, calls }));
+	}
 } finally {
 	await mf.dispose();
 }

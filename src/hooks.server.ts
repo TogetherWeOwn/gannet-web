@@ -1,17 +1,13 @@
 import { env } from 'cloudflare:workers';
-import { forward, resolveTicket } from '#lib/server/gateway.ts';
+import { isIntegration } from '#lib/server/forward.ts';
+import { resolveTicket } from '#lib/server/gateway.ts';
 import { COOKIE, forget, identity, isPrivate } from '#lib/server/session.ts';
 
 export const handle = async ({ event, resolve }) => {
 	const { locals, url, cookies, request } = event;
 	const session = cookies.get(COOKIE);
-	if (env.GANNET_INTEGRATION === 'synthetic' || env.GATEWAY) {
+	if (isIntegration(env)) {
 		locals.integration = env;
-		if (url.pathname.startsWith('/v1/')) {
-			const response = await forward(env, request, url);
-			response.headers.set('cache-control', 'no-store');
-			return response;
-		}
 		try {
 			const resolved = session && isPrivate(url.pathname) ? await resolveTicket(env, session) : null;
 			locals.access = resolved?.access ?? null;

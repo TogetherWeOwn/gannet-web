@@ -1,4 +1,4 @@
-import { receiptHref } from './receipts.ts';
+import { apiReceiptsPath } from './receipts.ts';
 
 const quote = (word: string) => "'" + word.replaceAll("'", "'\\''") + "'";
 
@@ -13,5 +13,5 @@ export function chatCommand(origin: string, request: string): string {
 }
 
 export function receiptCommand(origin: string, request: string): string {
-	return curl(origin + '/v1' + receiptHref(request));
+	return curl(origin + apiReceiptsPath(request));
 }

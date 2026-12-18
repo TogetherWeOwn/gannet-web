@@ -55,7 +55,15 @@ minutes. Signing out clears the HttpOnly cookie. Remove the grant or expire
 the ticket to prevent another sign-in. Rust checks the grant on every read
 and key operation. This is a private synthetic identity source.
 
-Only bearer chat, status, balance and receipt routes cross from the command.
+The built Worker forwards only bearer chat, status, balance and receipt requests
+to Core before SvelteKit parses the URL. The rc.4 API and curl use the original
+encoded segment. On the dashboard, SvelteKit treats `__data.json`, `__route.js`
+and their `.html` suffix forms as framework requests. Receipt links escape one
+underscore in those IDs. For example, `x.html__data.json` opens at
+`/receipts/x.html%5F_data.json`. Direct document loads of the original path
+also work. SvelteKit data fetches and script imports keep their normal routes.
+The generated Worker entry is part of the build. Use it for integration checks.
+
 The dashboard loads the latest 20 visible requests and supports older lookups
 by ID. Rust supplies the current balance independently of the visible history.
 The reviewed package supplies the catalog and quotes. Upstreams, capacity
@@ -73,8 +81,14 @@ umask 077
 npm ci --no-audit --no-fund
 npm run build
 node scripts/previous-reader.ts
+node scripts/receipt-routing.ts
+node scripts/private-journey.ts "$(mktemp -d)/receipts" --receipts
 node scripts/private-journey.ts "$(mktemp -d)/proof"
 ```
+
+The routing check records the exact paths sent to a test binding. The
+`--receipts` run uses the paired Rust Worker to compare distinct charges on
+the same account through the API, links, direct loads, reloads and curl.
 
 The previous reader step needs Git history through `ca103d5`. It builds that
 revision's receipt component and pinned client. The harness supplies current

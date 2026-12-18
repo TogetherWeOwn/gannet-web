@@ -1,6 +1,6 @@
 import { error } from '@sveltejs/kit';
 import { createClient, type Balance, type Receipts } from '../contract.ts';
-import { refusal } from './text.ts';
+import { gatewayOrigin } from './forward.ts';
 import type { Access, Account, Role } from './session.ts';
 import type { Manifest } from './core.ts';
 
@@ -22,44 +22,11 @@ type Operation = 'dashboard' | 'receipts' | `keys/${Action}`;
 type Signer = (op: Operation, extra?: { request?: string; key?: string }) => Promise<Response>;
 export type Membership = { dashboard: Dashboard; send: Signer };
 
-const origin = 'https://gateway.internal';
 const encoder = new TextEncoder();
 const hex = (bytes: ArrayBuffer) => Array.from(new Uint8Array(bytes), (v) => v.toString(16).padStart(2, '0')).join('');
 const digest = async (value: string) => hex(await crypto.subtle.digest('SHA-256', encoder.encode(value)));
 const keyId = /^[a-f0-9]{24}$/;
 const unavailable = (): never => error(503, 'The private gateway is unavailable. Check your request ID before trying again.');
-
-// Only bearer operations cross from the command. Neither browser cookies, signed operations,
-// synthetic fault controls nor the gateway's internal response headers cross this boundary.
-export async function forward(env: Bindings, request: Request, url: URL) {
-	const { pathname, search } = url;
-	const allowed = request.method === 'POST'
-		? pathname === '/v1/chat'
-		: request.method === 'GET' && (/^\/v1\/receipts(?:\/[^/]+)?$/.test(pathname)
-			|| /^\/v1\/requests\/[^/]+$/.test(pathname) || pathname === '/v1/balance');
-	if (!allowed) return refusal(404, 'no_route', 'Unavailable.');
-	if (!env.GATEWAY) return refusal(503, 'unavailable', 'Check the request ID before retrying.');
-	const authorization = request.headers.get('authorization');
-	if (!authorization?.startsWith('Bearer ')) return refusal(401, 'unauthenticated', 'A key is required.');
-	try {
-		const response = await env.GATEWAY.fetch(origin + pathname + search, {
-			method: request.method,
-			headers: { authorization, 'content-type': 'application/json' },
-			body: request.body,
-			redirect: 'manual',
-			signal: request.signal
-		});
-		if (response.status >= 500 && ![502, 503].includes(response.status)) {
-			return refusal(502, 'gateway_error', 'Check the request ID before retrying.');
-		}
-		return new Response(response.body, {
-			status: response.status,
-			headers: { 'content-type': response.headers.get('content-type') ?? 'application/json' }
-		});
-	} catch {
-		return refusal(503, 'unavailable', 'Check the request ID before retrying.');
-	}
-}
 
 function signer(gateway: Fetcher, key: CryptoKey, by: string, grant: Grant): Signer {
 	return async (op, extra) => {
@@ -69,7 +36,7 @@ function signer(gateway: Fetcher, key: CryptoKey, by: string, grant: Grant): Sig
 		const nonce = crypto.randomUUID();
 		const message = ['gannet-system-v1', 'POST', path, grant.id, at, nonce, await digest(body)].join('\n');
 		const signature = hex(await crypto.subtle.sign('HMAC', key, encoder.encode(message)));
-		return gateway.fetch(origin + path, {
+		return gateway.fetch(gatewayOrigin + path, {
 			method: 'POST', body, redirect: 'manual',
 			headers: {
 				'content-type': 'application/json', 'x-gannet-account': grant.id, 'x-gannet-time': at,
@@ -147,7 +114,7 @@ export async function history(member: Membership, request: string): Promise<Rece
 		expected = validate(await reply.json<Dashboard>(), account, user).requests.find((r) => r.request === request);
 	}
 	if (!expected) return null;
-	const client = createClient({ baseUrl: origin, fetch: () => member.send('receipts', { request }) });
+	const client = createClient({ baseUrl: gatewayOrigin, fetch: () => member.send('receipts', { request }) });
 	const receipts = await client.listReceipts(request);
 	if (receipts.length !== expected.events.length || receipts.some((r, i) => r.account !== account
 		|| r.sequence !== expected.events[i].sequence || r.event !== expected.events[i].event)) return unavailable();

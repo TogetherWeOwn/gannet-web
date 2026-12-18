@@ -1,5 +1,6 @@
 // One account holds both a real .html ID and a different ID that looks like its Kit data request.
 import { createClient, type Receipts } from '@gannet/contract';
+import { resolve } from 'node:path';
 import { isDeepStrictEqual as same } from 'node:util';
 import type { Page } from 'playwright';
 import { chatCommand, receiptCommand } from '../src/lib/command.ts';
@@ -26,6 +27,7 @@ const ids = [
 
 export async function receiptJourney({ rt, page, other, token, otherToken, run, check, screenshot }: Test) {
 	const { base, stored, provider } = rt;
+	const { previous } = await import(resolve('.svelte-kit/previous.mjs'));
 	const account = 'interruptions';
 	const headers = { authorization: 'Bearer ' + token };
 	const client = createClient({ baseUrl: base, fetch: (url) => fetch(url, { headers, redirect: 'error' }) });
@@ -77,6 +79,8 @@ export async function receiptJourney({ rt, page, other, token, otherToken, run, 
 		check(id + ' complete API histories', [api.status, same(await api.json(), rows), same(await direct.listReceipts(id), rows),
 			same(await client.listReceipts(id), rows)], [200, true, true, true]);
 
+		const prior = await previous(base, token, id);
+		check(id + ' ca103d5 read and SSR', [same(prior.value, rows), prior.html.includes(rows.at(-1)!.event)], [true, true]);
 		const raw = await page.goto(base + path);
 		check(id + ' direct document', [raw?.status(), raw?.headers()['content-type']?.split(';')[0], raw?.headers()['cache-control']],
 			[200, 'text/html', 'no-store']);
@@ -94,8 +98,10 @@ export async function receiptJourney({ rt, page, other, token, otherToken, run, 
 		await link.press('Enter');
 		const response = await data;
 		await page.waitForURL(base + href);
-		check(id + ' Kit data', [response.status(), response.headers()['content-type']?.split(';')[0],
-			(await response.json()).type], [200, 'application/json', 'data']);
+		const documentPath = new URL(base + href).pathname;
+		const dataPath = documentPath + (documentPath.endsWith('.html') ? '' : '/') + '__data.json';
+		check(id + ' Kit data', [new URL(response.url()).pathname, response.status(), response.headers()['content-type']?.split(';')[0],
+			(await response.json()).type], [dataPath, 200, 'application/json', 'data']);
 		await dashboard('account link', rows);
 		await page.reload();
 		await dashboard('reload', rows);
