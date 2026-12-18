@@ -6,7 +6,7 @@ The Gannet website. It runs SvelteKit on Cloudflare Workers through `@sveltejs/a
 
 Rust is the price authority. The site reads gannet-core only through `@gannet/contract`, the decoders and client that gannet-core generates. It shows amounts as Rust sent them and does no arithmetic on money.
 
-- This local comparison uses the unreviewed `@gannet/contract` 1.1.2-rc.4 from gannet-core #15 at `bb53d05`. The source and SHA-256 are in `contract/gannet-contract.pin.json`.
+- Web uses `@gannet/contract` 1.1.2-rc.4 from the [gannet-core main build at `71e326e`](https://github.com/TogetherWeOwn/gannet-core/actions/runs/50321520619/artifacts/17238624185). Its source tree matches the revision reviewed in gannet-core #15 (`bb53d05`). The pin in `contract/gannet-contract.pin.json` records both commits and the SHA-256 of the tarball inside the artifact.
 - `npm run contract` checks the tarball against the pin and the installed package against the tarball. It also checks every embedded contract file against its `SHA256SUMS`, and the 1.0.0 manifest against the hash reviewed at `b14ab82`. It checks the 1.1.2-rc.2, 1.1.2-rc.1 and 1.1.1 comparison tarballs against their pins and requires every example they ship to be byte-identical in the installed package; only the manifest, the OpenAPI text and the decoder case list may differ.
 - `src/lib/contract.ts` re-exports the decoders and client unchanged, including their amount range check, and adds seat parsing and formatting. The client resolves only to the quote for the tier and seats asked for, and only to a non-empty history of the request asked for in sequence order. Anything else is a `ContractError` with its JSONPath, which the pages show as contract damage.
 

@@ -67,8 +67,9 @@ test('quote, price, capacity and bursts, then the command, its request, cost and
 	await page.goto('/start?plan=usd20&model=deepseek-v4.1-flash-1214');
 	const banner = page.getByTestId('synthetic-banner');
 	await expect(banner).toContainText('@gannet/contract 1.1.2-rc.4');
-	await expect(banner).toContainText('bb53d05');
-	await expect(banner).toContainText('unreviewed candidate (gannet-core PRs #15).');
+	await expect(banner).toContainText('built at 71e326e.');
+	await expect(banner).not.toContainText('unreviewed candidate');
+	await expect(banner).toContainText('Capacity and API replies are simulated. Nothing is on sale and no model is called.');
 
 	const model = catalog.models.find((m) => m.id === 'deepseek-v4.1-flash-1214')!;
 	expect(await amounts(page.getByTestId('price'))).toEqual([model.input, model.output, model.cached]);
