@@ -24,6 +24,7 @@
 	</p>
 	<nav aria-label="Account">
 		<a href="/account" aria-current={page.url.pathname === '/account' ? 'page' : undefined}>Overview</a>
+		<a href="/account/computers" aria-current={page.url.pathname === '/account/computers' ? 'page' : undefined}>Computers</a>
 		{#if data.role === 'owner'}
 			<a href="/account/billing" aria-current={page.url.pathname === '/account/billing' ? 'page' : undefined}>Billing</a>
 		{/if}
@@ -58,6 +59,7 @@
 		margin: 0;
 	}
 	.context nav {
+		flex-wrap: wrap;
 		display: flex;
 		gap: 1rem;
 	}

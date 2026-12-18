@@ -1,0 +1,82 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import { computerView } from '../src/lib/server/computer-view.ts';
+import { command, computers, intent } from '../src/lib/server/computers.ts';
+import { fixtureView } from '../src/lib/server/test/computers.ts';
+import { Directory, seed } from '../src/lib/server/test/identity.ts';
+
+const directory = new Directory();
+const { users, teams } = seed(directory, 'scope');
+const session = directory.signIn(users.ana)!;
+const access = directory.switchTo(session, teams.first);
+assert.ok(access && access !== 'not_found');
+const owner = access;
+const core = 'acct_fixture';
+const key = `gnt.${core}.${'a'.repeat(24)}.${'b'.repeat(64)}`;
+const binding = { account: teams.first, user: users.ana, core, key };
+
+test('signed-in account, user and scoped key must all match before dispatch', async () => {
+	const sent: Request[] = [];
+	const service = { fetch: async (req: Request) => {
+		sent.push(req);
+		return Response.json({ ...fixtureView('one'), supplier_secret: 'redact' });
+	} };
+	const call = (keys: unknown[]) => computers({ env: { GANNET_COMPUTERS: service, GANNET_COMPUTER_KEYS: JSON.stringify(keys) } }, owner,
+		{ request: 'one', action: { op: 'create', size: 'default', max_fee: '0.000000000000', seconds: 3600 } });
+	for (const wrong of [
+		[], [binding, binding], [{ ...binding, user: users.fay }], [{ ...binding, account: teams.second }],
+		[{ ...binding, core: 'acct_other' }], [{ ...binding, key: key.replace(core, 'acct_other') }]
+	]) assert.notEqual((await call(wrong)).state, 'ready');
+	assert.equal(sent.length, 0);
+	const result = await call([binding]);
+	assert.equal(result.state, 'ready');
+	assert.equal(sent.length, 1);
+	assert.equal(sent[0].url, 'https://gannet-core/v1/computers');
+	assert.equal(sent[0].headers.get('authorization'), 'Bearer ' + key);
+	assert.deepEqual(await sent[0].json(), { request: 'one', action: { op: 'create', size: 'default', max_fee: '0.000000000000', seconds: 3600 } });
+	assert.doesNotMatch(JSON.stringify(result), /gnt\.|redact|supplier_secret/);
+});
+
+test('withhold the entire view on cross-account, stale, duplicate, incomplete or damaged data', async () => {
+	const text = JSON.stringify(fixtureView('job', true));
+	const member = await computerView(text, core, 'member');
+	assert.equal(member.balance.wallet, null);
+	assert.equal(member.balance.monthly, null);
+	assert.equal(member.runs[0].receipts[1].amount, '0.100000000000');
+	assert.equal(member.runs[0].status, 'pending');
+	const stale = JSON.parse(text);
+	stale.runs[0].receipts.pop();
+	for (const damaged of [
+		text.replace(core, 'wrong'), text.replace('"account":"acct_fixture"', '"account":"wrong","account":"acct_fixture"'),
+		text.replace('"blocked":true', '"blocked":false'), text.replace('"sequence":9', '"sequence":9.000000000000001'),
+		text.replace('"wallet":"0.700000000000"', '"wallet":0.7'), text.replace('"sequence":10', '"sequence":9'),
+		text.replace('"request":"job"', '"request":"other"'), text.replace('"item":', '"account":"wrong","item":'),
+		JSON.stringify(stale), JSON.stringify({ ...fixtureView('job', true), account: 'wrong' })
+	]) await assert.rejects(computerView(damaged, core));
+});
+
+test('same intent retries the same request and stale account or session changes invalidate it', async () => {
+	const stamp = await intent(owner, 'one');
+	assert.equal(await intent(owner, 'one'), stamp);
+	assert.notEqual(await intent(owner, 'two'), stamp);
+	assert.notEqual(await intent({ ...owner, session: 'new' }, 'one'), stamp);
+	assert.notEqual(await intent({ ...owner, account: { ...owner.account, id: teams.second } }, 'one'), stamp);
+});
+
+test('only allow listed controls, preserving the approved fee text as a ceiling', () => {
+	const fields = new FormData();
+	for (const [k, v] of Object.entries({
+		op: 'fork', request: 'one', source: 'two', max_fee: '0.150000000000', seconds: '3600', account: 'other', fault: 'lost-stop'
+	})) fields.set(k, v);
+	assert.deepEqual(command(fields), { request: 'one', action: { op: 'fork', source: 'two', max_fee: '0.150000000000', seconds: 3600 } });
+	for (const seconds of ['0', '1e2', '604801']) {
+		fields.set('seconds', seconds);
+		assert.throws(() => command(fields));
+	}
+	fields.set('op', 'snapshot');
+	fields.set('name', 'work_1');
+	fields.set('max_fee', '0.080000000000');
+	assert.deepEqual(command(fields).action, { op: 'snapshot', source: 'two', name: 'work_1', max_fee: '0.080000000000' });
+	fields.set('op', 'reconcile');
+	assert.throws(() => command(fields));
+});

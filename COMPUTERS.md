@@ -1,0 +1,13 @@
+# Managed computers in the private simulation
+
+`/account/computers` reads the shared AI and machine balance from the Rust account writer. The server checks the current session on each action. One rendered page uses one request ID tied to the session, user and account. A double submit repeats that ID. A missing confirmation leaves the user with the request ID for status or support. The page never retries a write. Core alone authorizes jobs and charges.
+
+The service needs a private Cloudflare service binding named `GANNET_COMPUTERS` to a synthetic Core Worker and a server-only `GANNET_COMPUTER_KEYS` secret. Its JSON array contains one record per authorized synthetic user and account. Each record maps `account` (Web account ID), `user` (Web user ID), `core` (Core account ID) and `key` (the corresponding user's scoped M4 machine key). Never share a key between users. Provision no bindings or keys from this change. Core accepts only synthetic computer operations. No browser credential or supplier connection is needed.
+
+Both GET and POST use `/v1/computers`. POST carries a request ID and a typed action. A start or retention request limits the fee to the quote shown. The server checks the compact `gannet.computers.v1` reply against the requested Core account, runs the pinned rc.4 client over every embedded receipt history and returns only the account view the browser needs. Owners see monthly and wallet subtotals. A failed read hides the balance and controls. The default build has no identity service or binding. M6 owns shared identity integration.
+
+## Verification and rollback
+
+Hosted Web CI runs `npm run check` and `npm test`. The latter runs `tests/computers.test.ts` with the contract tests and `tests/e2e/computers.e2e.ts` on desktop and mobile. The test build with no binding uses fixed replies for the fictional first team only. The scenario starts with two removed jobs, 80 hours charged $8 and two hours charged $0.20 after $12 of AI. The wallet shows $0.80. Starting one default hour reserves $0.10. A missing stop confirmation keeps $0.70 spendable, $0.10 held and starts paused after reload. Removing the member ends access. Browser fixtures use a fresh fictional world per test and disappear with the test process. They prove presentation only. The ordinary build excludes the fixture.
+
+Rolling Web back removes the controls. Keep the Core writer, alarms, pending holds and receipts in place until all stops and retention have been reconciled. Web stores no financial or supplier state.

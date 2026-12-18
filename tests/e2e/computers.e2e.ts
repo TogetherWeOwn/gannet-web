@@ -1,0 +1,42 @@
+import AxeBuilder from '@axe-core/playwright';
+import { expect, test } from '@playwright/test';
+
+test('T2 and T9 browser replies show the shared wallet, then preserve a missing stop through reload', async ({ request, page }) => {
+	const world = await request.post('/sim/v1/identity/worlds', { headers: { 'content-type': 'application/json' } });
+	const { users, teams } = await world.json();
+	await page.goto('/signin', { waitUntil: 'networkidle' });
+	await page.getByLabel('Fictional user ID').fill(users.ana);
+	await page.getByRole('button', { name: 'Sign in' }).click();
+	await expect(page).toHaveURL(/\/account$/);
+	await page.getByRole('link', { name: 'Computers' }).click();
+	await expect(page.getByText('No isolated computer service', { exact: false })).toBeVisible();
+	await page.getByLabel('Switch account').selectOption(teams.first);
+	await page.getByRole('button', { name: 'Switch' }).click();
+	await expect(page).toHaveURL(/\/account$/);
+	await page.getByRole('link', { name: 'Computers' }).click();
+	await expect(page.getByText(/Browser test fixture/)).toBeVisible();
+	const balance = page.getByTestId('computer-balance');
+	await expect(balance.locator('data').last()).toHaveAttribute('value', '0.800000000000');
+	await expect(page.getByRole('region', { name: 'Job machine80' })).toContainText('Charged $8.00');
+	await expect(page.getByRole('region', { name: 'Job machine2' })).toContainText('Charged $0.20');
+	await page.getByRole('button', { name: 'Start · start fee $0.00' }).press('Enter');
+	const stop = page.getByRole('button', { name: 'Stop', exact: true });
+	await expect(stop).toBeVisible();
+	await expect(balance.locator('data').first()).toHaveAttribute('value', '0.700000000000');
+	await stop.click();
+	await expect(page.getByRole('alert')).toContainText('New starts are paused');
+	const reload = await page.reload();
+	expect(reload?.headers()['cache-control']).toBe('no-store');
+	await expect(page.getByRole('alert')).toContainText('New starts are paused');
+	await expect(balance.locator('data').nth(1)).toHaveAttribute('value', '0.100000000000');
+	await expect(page.getByRole('button', { name: /Start ·|Fork ·|Resume/ })).toHaveCount(0);
+	await expect(page.getByText(/Held while usage is reconciled/)).toContainText('$0.10');
+	expect(await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth)).toBeLessThanOrEqual(0);
+	const check = await new AxeBuilder({ page }).withTags(['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa', 'wcag22aa']).analyze();
+	expect(check.violations).toEqual([]);
+
+	await request.post('/sim/v1/identity/events', { data: { type: 'member_removed', user: users.ana, account: teams.first } });
+	await page.reload();
+	await expect(page).toHaveURL(/\/signin/);
+	await expect(balance).toHaveCount(0);
+});
