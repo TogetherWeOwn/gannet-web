@@ -24,7 +24,7 @@ function count(value: unknown): number {
 
 function timestamp(value: unknown): number {
 	const ms = count(value);
-	return Number.isFinite(new Date(ms).getTime()) ? ms : invalid();
+	return count(new Date(ms).getTime());
 }
 
 function flag(value: unknown): boolean {
@@ -121,7 +121,8 @@ function purchase(form: FormData, confirmed = false): Purchase {
 
 export function revision(form: FormData): number {
 	const value = field(form, 'revision');
-	return /^(0|[1-9]\d{0,15})$/.test(value) ? count(Number(value)) : invalid();
+	// Revisions have the same exact whole-number bounds as seats, with zero for a fresh account.
+	return value === '0' ? 0 : seatsFrom(value) ?? invalid();
 }
 
 export function command(form: FormData, account: string, by: string): Action {
