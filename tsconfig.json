@@ -1,0 +1,18 @@
+{
+	"extends": "$app/tsconfig",
+	"compilerOptions": {
+		"strict": true,
+		"types": [
+			"$app/types",
+			"./worker-configuration.d.ts"
+		],
+		"allowImportingTsExtensions": true
+	},
+	"include": [
+		"src",
+		"scripts",
+		"tests",
+		"vite.config.ts",
+		"playwright.config.ts"
+	]
+}

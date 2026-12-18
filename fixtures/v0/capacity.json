@@ -1,0 +1,71 @@
+{
+	"contract": "gannet.first-use/v0",
+	"synthetic": true,
+	"source": "Synthetic simulation. No supplier capacity has been qualified.",
+	"observed_at": "2026-12-18T06:00:00Z",
+	"models": [
+		{
+			"model_id": "deepseek-v4.1-flash-1214",
+			"base": "available",
+			"burst_spare": true,
+			"retry_at": null,
+			"note": "Simulated capacity with spare room for paid bursts."
+		},
+		{
+			"model_id": "deepseek-flash-1017",
+			"base": "unverified",
+			"burst_spare": false,
+			"retry_at": null,
+			"note": "Waiting for the version check."
+		},
+		{
+			"model_id": "qwen3.8-27b",
+			"base": "available",
+			"burst_spare": false,
+			"retry_at": null,
+			"note": "Simulated capacity. No spare room for paid bursts."
+		},
+		{
+			"model_id": "glm-5.3-flash-conditional",
+			"base": "unverified",
+			"burst_spare": false,
+			"retry_at": null,
+			"note": "Waiting for confirmed supply terms."
+		},
+		{
+			"model_id": "glm-5.3-flash",
+			"base": "unverified",
+			"burst_spare": false,
+			"retry_at": null,
+			"note": "Waiting for cheaper supply."
+		},
+		{
+			"model_id": "kimi-k3.1-pro",
+			"base": "unverified",
+			"burst_spare": false,
+			"retry_at": null,
+			"note": "Waiting for supplier qualification."
+		},
+		{
+			"model_id": "amazon-ergo-1.0",
+			"base": "none",
+			"burst_spare": false,
+			"retry_at": null,
+			"note": "General offer on hold."
+		},
+		{
+			"model_id": "minimax-m4",
+			"base": "none",
+			"burst_spare": false,
+			"retry_at": "2026-12-18T07:00:00Z",
+			"note": "Simulated outage of the only route."
+		},
+		{
+			"model_id": "muse-ember-1.1",
+			"base": "unverified",
+			"burst_spare": false,
+			"retry_at": null,
+			"note": "Waiting for cheaper supply."
+		}
+	]
+}

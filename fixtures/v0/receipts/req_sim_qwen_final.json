@@ -1,0 +1,57 @@
+{
+	"contract": "gannet.first-use/v0",
+	"synthetic": true,
+	"source": "Synthetic receipt, hand-written to match the approved example rates. Rust produces the real amounts from M1.",
+	"request_id": "req_sim_qwen_final",
+	"status": "final",
+	"created_at": "2026-12-18T06:00:05Z",
+	"account_id": "acct_sim_demo",
+	"plan_id": "seat_20",
+	"model_id": "qwen3.8-27b",
+	"price_version": "sim-2026-12-18",
+	"balance_after": {
+		"monthly": {
+			"exact": "19.997778",
+			"display": "$19.997778"
+		},
+		"wallet": {
+			"exact": "1.00",
+			"display": "$1.00"
+		}
+	},
+	"usage": {
+		"input_tokens": 4000,
+		"cached_input_tokens": 0,
+		"output_tokens": 1000
+	},
+	"lines": [
+		{
+			"label": "Input: 4,000 new tokens at $0.063 per million",
+			"amount": {
+				"exact": "0.000252",
+				"display": "$0.000252"
+			}
+		},
+		{
+			"label": "Output: 1,000 tokens at $1.97 per million",
+			"amount": {
+				"exact": "0.001970",
+				"display": "$0.001970"
+			}
+		}
+	],
+	"burst_band": "At or below 1\u00d7 (1.00\u00d7)",
+	"funded_by": [
+		{
+			"source": "monthly",
+			"amount": {
+				"exact": "0.002222",
+				"display": "$0.002222"
+			}
+		}
+	],
+	"total": {
+		"exact": "0.002222",
+		"display": "$0.002222"
+	}
+}

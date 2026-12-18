@@ -1,0 +1,30 @@
+{
+	"contract": "gannet.first-use/v0",
+	"synthetic": true,
+	"source": "Synthetic receipt, hand-written to match the approved example rates. Rust produces the real amounts from M1.",
+	"request_id": "req_sim_ds_denied_limit",
+	"status": "denied",
+	"created_at": "2026-12-18T06:00:05Z",
+	"account_id": "acct_sim_demo",
+	"plan_id": "seat_20",
+	"model_id": "deepseek-v4.1-flash-1214",
+	"price_version": "sim-2026-12-18",
+	"balance_after": {
+		"monthly": {
+			"exact": "20.00",
+			"display": "$20.00"
+		},
+		"wallet": {
+			"exact": "1.00",
+			"display": "$1.00"
+		}
+	},
+	"cause": "own_limit",
+	"reason": "This was the 6th call in 60 seconds. The $20 seat allows 5 calls per minute and paid bursts are off.",
+	"charged": {
+		"exact": "0.00",
+		"display": "$0.00"
+	},
+	"retry_at": "2026-12-18T06:01:00Z",
+	"remedy": "Retry after the reset time, turn on paid bursts with a cap (calls 6 to 15 then cost 1.10\u00d7 to 1.50\u00d7, paid from the wallet), or move to the $100 seat for 15 calls per minute."
+}
