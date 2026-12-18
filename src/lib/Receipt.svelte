@@ -2,6 +2,7 @@
 	import Money from '#lib/Money.svelte';
 	import Incompatible from '#lib/Incompatible.svelte';
 	import Scroll from '#lib/Scroll.svelte';
+	import { computerFee } from '#lib/computer-fee.ts';
 	import { headline, usd, type Receipt, type Split } from '#lib/contract.ts';
 	import { count, item, METER, STATUS, time } from '#lib/format.ts';
 	import type { receipt } from './server/receipt.ts';
@@ -9,6 +10,8 @@
 	let { data, integrated = false }: { data: Awaited<ReturnType<typeof receipt>>; integrated?: boolean } = $props();
 	const history = $derived(data.history.state === 'ok' ? data.history.value : null);
 	const r = $derived(history ? history[history.length - 1] : null);
+	const settlement = $derived(history?.find((event) => event.status === 'settled'));
+	const fee = $derived(settlement && computerFee(settlement));
 	const modelId = $derived(r && r.item.kind === 'model' ? r.item.model : undefined);
 	const modelName = $derived(data.models.find((m) => m.id === modelId)?.name);
 
@@ -94,8 +97,8 @@
 		</Scroll>
 	{/if}
 
-	{#if r.status === 'settled'}
-		<h2 id="lines-heading">Charges</h2>
+	{#if settlement && (r.status === 'settled' || fee)}
+		<h2 id="lines-heading">{r.status === 'corrected' ? 'Original charges' : 'Charges'}</h2>
 		<Scroll labelledby="lines-heading">
 			<table class:compact={integrated} data-testid="lines">
 				<thead>
@@ -107,7 +110,7 @@
 					</tr>
 				</thead>
 				<tbody>
-					{#each r.lines as line (line.meter)}
+					{#each settlement.lines as line (line.meter)}
 						<tr>
 							<th scope="row">{METER[line.meter]}</th>
 							<td>{@render field('Quantity')}{count(line.quantity)}</td>
@@ -115,10 +118,19 @@
 							<td>{@render field('Amount')}<Money amount={line.amount} /></td>
 						</tr>
 					{/each}
+					{#if fee}
+						<tr data-testid="computer-fee">
+							<th scope="row">{fee.kind === 'start' ? 'Computer start' : 'Snapshot day'}</th>
+							<td colspan="2">Included in the charged total</td>
+							<td>{@render field('Amount')}<Money amount={fee.amount} /></td>
+						</tr>
+					{/if}
 				</tbody>
 			</table>
 		</Scroll>
-		<p><small>Each line is floored to whole picodollars by gannet-core. This page shows its amounts as sent.</small></p>
+		{#if settlement.lines.length}
+			<p><small>Each metered line is floored to whole picodollars by gannet-core. This page shows its amounts as sent.</small></p>
+		{/if}
 	{/if}
 
 	<h2>Balance after this event</h2>

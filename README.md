@@ -10,7 +10,7 @@ Rust is the price authority. The site reads prices and receipt histories through
 - `npm run contract` checks the tarball against the pin and the installed package against the tarball. It also checks every embedded contract file against its `SHA256SUMS`, and the 1.0.0 manifest against the hash reviewed at `b14ab82`. It checks the 1.1.2-rc.2, 1.1.2-rc.1 and 1.1.1 comparison tarballs against their pins and requires every example they ship to be byte-identical in the installed package; only the manifest, the OpenAPI text and the decoder case list may differ.
 - `src/lib/contract.ts` re-exports the decoders and client unchanged, including their amount range check, and adds seat parsing and formatting. The client resolves only to the quote for the tier and seats asked for, and only to a non-empty history of the request asked for in sequence order. Anything else is a `ContractError` with its JSONPath, which the pages show as contract damage.
 
-Rust does not yet publish the snapshot fee, model context and capability, machine specs or supply. The site shows these as "Pending from gannet-core", "Not published" or "Not qualified".
+The catalog does not yet publish snapshot pricing, model context and capability, machine specs or supply. A settled computer receipt can include the actual fee paid.
 
 ## Private developer journey
 
@@ -66,6 +66,10 @@ The generated Worker entry is part of the build. Use it for integration checks.
 
 The dashboard loads the latest 20 visible requests and supports older lookups
 by ID. Rust supplies the current balance independently of the visible history.
+For a machine settlement, a single `computer_fee.start` or
+`computer_fee.snapshot_day` explains the wallet fee already included in
+`charged.total`. A snapshot day can have no runtime lines. The dashboard
+shows the fee once under **Charges** and uses Rust's total unchanged.
 The reviewed package supplies the catalog and quotes. Upstreams, capacity
 and credit are synthetic. No public route, remote provisioning or real funds.
 
