@@ -179,3 +179,31 @@ test('unknown or ambiguous plan links cannot silently quote the default tier', a
 		await assert.rejects(quoteOf(`/start?${query}`), (e: any) => e.status === 400, query);
 	}
 });
+
+test('only an omitted model selects the default, and every current ID keeps its own rates and command', async () => {
+	const models = JSON.parse(text('catalog')).models;
+	assert.deepEqual((await start(page('/start'))).model, models[0]);
+	for (const model of models) {
+		const result = await start(page(`/start?model=${model.id}`));
+		assert.deepEqual(result.model, model);
+		assert.ok(result.command.includes(`"model":"${model.id}"`), model.id);
+	}
+});
+
+for (const [legacy, current, input, cached] of [
+	['glm-5.3-flash-conditional', 'glm-5.3-flash-fenrirone', '0.115000000000', '0.021000000000'],
+	['glm-5.3-flash', 'glm-5.3-flash-openscale', '0.190000000000', '0.038000000000']
+]) {
+	test(`legacy ${legacy} keeps its GLM route and unqualified supply`, async () => {
+		const result = await start(page(`/start?model=${legacy}`));
+		assert.deepEqual([result.model.id, result.model.input, result.model.cached], [current, input, cached]);
+		assert.deepEqual(result.capacity, { state: 'checked', supply: 'unverified' });
+		assert.ok(result.command.includes(`"model":"${current}"`));
+	});
+}
+
+for (const query of ['model=unknown', 'model=', 'model=%20qwen3.8-27b', 'model=minimax-m4&model=minimax-m4', 'model=qwen3.8-27b&model=glm-5.3-flash']) {
+	test(`invalid model selection returns 400 for ${query}`, async () => {
+		await assert.rejects(start(page(`/start?${query}`)), { status: 400 });
+	});
+}

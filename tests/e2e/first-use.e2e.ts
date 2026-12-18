@@ -402,10 +402,47 @@ test('unknown receipt is a clear 404', async ({ page }) => {
 	await expect(page.getByRole('alert')).toContainText('No receipt for request req-does-not-exist');
 });
 
+test('legacy GLM links show the exact route and refuse the command without a receipt', async ({ page }) => {
+	for (const [old, id] of [
+		['glm-5.3-flash-conditional', 'glm-5.3-flash-fenrirone'],
+		['glm-5.3-flash', 'glm-5.3-flash-openscale']
+	]) {
+		const model = catalog.models.find((m) => m.id === id)!;
+		await page.goto(`/start?model=${old}`);
+		await expect(page.getByLabel('Model', { exact: true })).toHaveValue(id);
+		await expect(page.getByTestId('price')).toContainText(id);
+		expect(await amounts(page.getByTestId('price'))).toEqual([model.input, model.output, model.cached]);
+		await expect(page.getByTestId('capacity')).toContainText('Simulated: not qualified');
+		const command = await page.getByTestId('command').innerText();
+		expect(command).toContain(`"model":"${id}"`);
+		const { status, body } = run(command);
+		expect([status, body.error.type]).toEqual([503, 'model_not_qualified']);
+		expect(body.gannet.receipt).toBeUndefined();
+		await noHorizontalScroll(page);
+	}
+});
+
+test('invalid model links withhold results and offer a way back to model selection', async ({ page, isMobile }) => {
+	for (const query of ['model=missing', 'model=', 'model=qwen3.8-27b&model=minimax-m4']) {
+		expect((await page.goto(`/start?${query}`))?.status()).toBe(400);
+		await expect(page.getByRole('alert')).toContainText('Choose exactly one model');
+		await expect(page.locator('main data, main pre, [data-testid="capacity"]')).toHaveCount(0);
+	}
+	const choose = page.getByRole('link', { name: 'Choose a plan and model' });
+	if (isMobile) await choose.tap();
+	else {
+		await tabTo(page, choose);
+		await page.keyboard.press('Enter');
+	}
+	await expect(page.getByLabel('Model', { exact: true })).toBeVisible();
+});
+
 const AXE_PAGES = [
 	['/', 'pricing'],
 	['/?sim=contract-1.0.0', 'pricing-contract-1.0.0'],
 	['/start', 'start'],
+	['/start?model=glm-5.3-flash-conditional', 'start-legacy-glm'],
+	['/start?model=unknown', 'start-invalid-model'],
 	['/start?plan=usd250&seats=3', 'start-quote-not-simulated'],
 	['/start?seats=0', 'start-invalid-seats'],
 	['/start?sim=no-capacity', 'start-no-capacity'],
