@@ -1,7 +1,7 @@
 # Owner billing checks
 
 The server signs `POST /system/billing/owner` on a private `GANNET_BILLING` service binding.
-`GANNET_BILLING_KEY` must match the isolated synthetic gateway's `SYSTEM_KEY`.
+`GANNET_BILLING_KEY` must match the isolated gateway's owner-only `SYSTEM_KEY`.
 Use the current owner's Core user and account IDs from the Web session.
 The branch provisions no bindings, keys, processor destination or deployment.
 An unconfigured build keeps the rc.4 receipt view. An incomplete binding or a failed

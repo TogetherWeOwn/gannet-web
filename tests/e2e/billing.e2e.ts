@@ -4,7 +4,7 @@ import { expect, test, type Page } from '@playwright/test';
 const path = '/account/billing?billing=';
 
 async function owner(page: Page) {
-	const created = await page.request.post('/sim/v1/identity/worlds');
+	const created = await page.request.post('/sim/v1/identity/worlds', { headers: { 'content-type': 'application/json' } });
 	expect(created.status()).toBe(201);
 	const world = await created.json();
 	await page.goto('/signin', { waitUntil: 'networkidle' });
