@@ -22,7 +22,7 @@ const first = {
 			balance: { monthly: zero, wallet: '1.000000000000', held: '8.000000000000', spendable: '1.000000000000' }
 		},
 		{
-			...base, request: 'machine80', event: 'settle80', sequence: 6, recorded_at_ms: (now - 11000) * 1000, status: 'settled',
+			...base, request: 'machine80', event: 'vm-settle:52b19c33d7f57b840cb1afe71bb5dee4', sequence: 6, recorded_at_ms: (now - 11000) * 1000, status: 'settled',
 			lines: [{ meter: 'machine_seconds', quantity: 288000, per: 'hour', unit_price: hour, amount: '8.000000000000' }],
 			charged: { monthly: '8.000000000000', wallet: zero, total: '8.000000000000' },
 			released: { monthly: zero, wallet: zero, total: zero },
@@ -39,7 +39,7 @@ const second = {
 			balance: { ...available, held: '0.200000000000' }
 		},
 		{
-			...base, request: 'machine2', event: 'settle2', sequence: 8, recorded_at_ms: (now - 2800) * 1000, status: 'settled',
+			...base, request: 'machine2', event: 'vm-settle:0041080381cf9b5240bf62364f9d5a05', sequence: 8, recorded_at_ms: (now - 2800) * 1000, status: 'settled',
 			lines: [{ meter: 'machine_seconds', quantity: 7200, per: 'hour', unit_price: hour, amount: '0.200000000000' }],
 			charged: { monthly: zero, wallet: '0.200000000000', total: '0.200000000000' },
 			released: { monthly: zero, wallet: zero, total: zero }, balance: available

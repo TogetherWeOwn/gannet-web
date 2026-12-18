@@ -49,7 +49,9 @@ export function identifier(value: unknown) {
 	return value;
 }
 
-function runState(value: unknown) {
+type RunState = 'running' | 'pending' | 'kept' | 'removed' | 'refused';
+
+function runState(value: unknown): RunState {
 	requireValid(value === 'running' || value === 'pending' || value === 'kept' || value === 'removed' || value === 'refused');
 	return value;
 }
@@ -95,7 +97,7 @@ export async function computerView(text: string, account: string, role: 'owner' 
 		};
 	}
 	const runs = await Promise.all(rows(data.runs).map(async row => {
-		const state = runState(row.state);
+		const state: RunState = runState(row.state);
 		const machine = size(row.size);
 		const result = await history(row, machine);
 		if (state === 'pending') requireValid(data.blocked && result.status === 'pending');
@@ -106,7 +108,7 @@ export async function computerView(text: string, account: string, role: 'owner' 
 			...result, state, size: machine, expires: instant(row.expires),
 			start: row.start === null ? null : instant(row.start),
 			stop: row.stop === null ? null : instant(row.stop)
-		};
+		} as const;
 	}));
 	const storage = await Promise.all(rows(data.storage).map(async row => ({
 		...await history(row), snapshot: identifier(row.snapshot)

@@ -31,8 +31,8 @@
 	<p>Last checked {date(view.as_of)}. <a href="/account/computers" data-sveltekit-reload>Refresh status</a></p>
 	{#if view.blocked}
 		<div class="panel alert" role="alert">
-			<strong>New starts are paused.</strong> A supplier confirmation is missing. We keep the slot and funds on hold
-			until Core reconciles the job. Refresh for updates or give support the request ID.
+			<strong>New starts are paused.</strong> Core needs to verify supplier records or account isolation.
+			Pending jobs keep their slots and reserved funds. Refresh for updates or give support the request ID.
 		</div>
 	{/if}
 	<h2>Shared AI and computer credit</h2>
@@ -91,13 +91,13 @@
 					<form method="POST">{@render start('fork', 'Fork', next, run.id)}</form>
 				{/if}
 			{:else if run.state === 'kept'}
-				<p>Kept machines can disappear. Recovery of this same machine uses no new start.</p>
+				<p>Kept for up to one day after stopping. Recovery of this same machine uses no new start.</p>
 				{#if available && view.sizes.some(price => price.size === run.size)}
 					<form method="POST">{@render start('resume', 'Resume kept machine', zero, run.id)}</form>
 				{/if}
 				{@render action('remove', 'Remove computer', run.id)}
 			{/if}
-			{#if (run.state === 'running' || run.state === 'kept') && view.saved_slots > 0}
+			{#if !view.blocked && (run.state === 'running' || run.state === 'kept') && view.saved_slots > 0}
 				<form method="POST">
 					{@render fields('snapshot', run.id, view.snapshot_fee)}
 					<label>Snapshot name
@@ -128,7 +128,7 @@
 			{/each}
 			<a href={'data:application/json;charset=utf-8,' + encodeURIComponent(JSON.stringify(snapshot))} download={snapshot.name + '.json'}>Export metadata</a>
 			{@render action('delete_snapshot', 'Delete snapshot', snapshot.id)}
-			{#if snapshot.paid}
+			{#if snapshot.paid && !view.blocked && view.saved_slots > 0 && snapshot.expires <= view.as_of + 86400}
 				{@render action('renew', 'Add one day for ' + usd(view.extra_day) + ' from wallet', snapshot.id, view.extra_day)}
 			{/if}
 			{#if next && view.sizes.some(price => price.size === snapshot.size)}
