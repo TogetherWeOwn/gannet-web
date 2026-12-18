@@ -60,6 +60,16 @@ test('withhold the entire view on cross-account, stale, duplicate, incomplete or
 	]) await assert.rejects(computerView(damaged, core));
 });
 
+test('unknown job states and mismatched receipts withhold the entire service reply', async () => {
+	for (const state of ['future', 'constructor', '__proto__', null, 2, 'kept', 'removed', 'refused', 'pending']) {
+		const view = fixtureView('active');
+		const runs = [{ ...view.runs[0], state }, ...view.runs.slice(1)];
+		const service = { fetch: async () => Response.json({ ...view, runs, user: users.ana }) };
+		const result = await computers({ env: { GATEWAY: service, GANNET_COMPUTER_KEYS: JSON.stringify([binding]) } }, owner);
+		assert.deepEqual(result, { state: 'unknown' });
+	}
+});
+
 test('same intent retries the same request and stale account or session changes invalidate it', async () => {
 	const stamp = await intent(owner, 'one');
 	assert.equal(await intent(owner, 'one'), stamp);

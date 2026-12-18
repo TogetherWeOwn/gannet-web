@@ -31,7 +31,7 @@ const first = {
 	]
 };
 const second = {
-	id: 'machine2', size: 'default', state: 'removed', start: now - 10000, stop: now - 2800, expires: now - 2800, fee: zero,
+	id: 'machine2', size: 'default', state: 'kept', start: now - 10000, stop: now - 2800, expires: now - 2800, fee: zero,
 	receipts: [
 		{
 			...base, request: 'machine2', event: 'machine2', sequence: 7, recorded_at_ms: (now - 10000) * 1000, status: 'held',
@@ -68,20 +68,42 @@ export function fixtureView(id?: string, pending = false) {
 	};
 }
 
-const runs = new Map<string, { id: string; pending: boolean }>();
+const runs = new Map<string, { id: string; state: 'running' | 'pending' | 'refused' | 'unknown' }>();
 
 export function computerFixture(account: string, input?: Command) {
 	const run = runs.get(account);
 	if (input) {
 		const { action, request } = input;
 		if (action.op === 'create' && action.size === 'default' && action.seconds === 3600 && action.max_fee === zero && (!run || run.id === request)) {
-			if (!run) runs.set(account, { id: request, pending: false });
-		} else if (action.op === 'stop' && run && action.source === run.id) {
-			run.pending = true;
+			if (!run) runs.set(account, { id: request, state: 'running' });
+		} else if (action.op === 'stop' && run && action.source === run.id && run.state === 'running') {
+			run.state = 'pending';
+		} else if (action.op === 'resume' && action.source === second.id && !run) {
+			runs.set(account, { id: request, state: 'refused' });
+		} else if (action.op === 'remove' && action.source === second.id && run?.state === 'refused') {
+			// A later service version returned an unknown state on both the write and the next read.
+			run.state = 'unknown';
 		} else {
 			return Response.json({ error: 'outside_fixture' }, { status: 409 });
 		}
 	}
-	const state = runs.get(account);
-	return Response.json(fixtureView(state?.id, state?.pending));
+	const current = runs.get(account);
+	if (current?.state === 'unknown') {
+		const view = fixtureView();
+		return Response.json({ ...view, runs: [{ ...second, state: 'unexpected_state' }, first] });
+	}
+	if (current?.state === 'refused') {
+		const view = fixtureView();
+		const request = current.id;
+		const attempt = {
+			id: request, size: 'default', state: 'refused', start: null, stop: null, expires: now + 3600, fee: zero,
+			receipts: [
+				{ ...base, request, event: request, sequence: 9, recorded_at_ms: now * 1000, status: 'held', held: hold, balance: reserved },
+				{ ...base, request, event: 'refusal', sequence: 10, recorded_at_ms: now * 1000, status: 'released',
+					reason: 'not_dispatched', released: hold, balance: available }
+			]
+		};
+		return Response.json({ ...view, runs: [attempt, ...view.runs] });
+	}
+	return Response.json(fixtureView(current?.id, current?.state === 'pending'));
 }
