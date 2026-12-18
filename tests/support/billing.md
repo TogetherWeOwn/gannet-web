@@ -33,3 +33,27 @@ The expected file digest is `7a5dee5e29c72c2e19ba3de15ff3532264e295afe118c9d0176
 Append `-seat` or `-end` to a plan example to check the repeated half-term grant
 or the final subscription replay after cancellation. Both show the failed addition with
 zero issued, the winning addition once and the original wallet purchase.
+
+## Paired owner driver
+
+Use a private hosted runner with Node 24, both reviewed M7 checkouts, their
+locked dependencies, and the Core gateway's exact Worker build. Set
+`GANNET_CORE` to the absolute path of that checkout. From the Web checkout run
+
+```sh
+node scripts/billing-pair.mjs
+```
+
+The driver refuses a different Web client in the Core checkout. It sends
+real forms through the SvelteKit owner action and reads each balance back
+through the page loader. The synthetic runtime supplies a fictional owner,
+a session grant in M6's format and a private service binding. Nothing in
+this script registers a webhook, opens a Web listener or signs in a real user.
+The Core driver owns the temporary Worker, controlled API and scratch storage
+and closes them on exit. Keep only the redacted comparisons.
+
+The Boat suite checks this form adapter with a controlled binding. The Core
+suite checks the same Web signer and response decoder with a built Rust Worker.
+Only a run of the command above exercises the page and Worker together.
+A browser connected to deployed services and a real isolated processor
+destination require separate evidence.
