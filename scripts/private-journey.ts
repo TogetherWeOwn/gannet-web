@@ -1,7 +1,7 @@
 import { chatCommand, receiptCommand } from '../src/lib/command.ts';
 import { chromium, type Browser, type Page, type Locator } from 'playwright';
 import { execFile } from 'node:child_process';
-import { mkdirSync, appendFileSync } from 'node:fs';
+import { mkdirSync, appendFileSync, readFileSync } from 'node:fs';
 import { isDeepStrictEqual, promisify } from 'node:util';
 import { createClient } from '@gannet/contract';
 import { resolve } from 'node:path';
@@ -69,7 +69,8 @@ async function issue(page: Page, label = 'Create models key') {
 	const token = await get(page, 'issued-token').innerText();
 	if (!/^gnt\.[a-z0-9_-]+\.[a-f0-9]{24}\.[a-f0-9]{64}$/.test(token)) throw Error('Expected restricted key');
 	secrets.push(token);
-	await page.goto(base + '/account');
+	await tab(page, page.getByRole('link', { name: 'Hide key' }), 'hide key');
+	await Promise.all([page.waitForNavigation(), page.keyboard.press('Enter')]);
 	check('one-time display', (await page.content()).includes(token), false);
 	return token;
 }
@@ -113,7 +114,8 @@ async function run(command: string, token: string) {
 	});
 	return stdout;
 }
-async function firstVisit(page: Page) {
+async function firstVisit(page: Page, mobile = false) {
+	const account = mobile ? 'mobile' : 'personal';
 	await page.goto(base + '/');
 	await tab(page, page.getByRole('link', { name: 'First request', exact: true }), 'pricing to first request');
 	await page.keyboard.press('Enter');
@@ -121,15 +123,15 @@ async function firstVisit(page: Page) {
 	check('reviewed prices', await values(page, 'price'), ['0.095000000000', '0.380000000000', '0.004800000000']);
 	check('capacity and consent', [(await get(page, 'capacity').innerText()).includes('capacity available'),
 		(await get(page, 'burst').innerText()).includes('off by default')], [true, true]);
-	await screenshot(page, 'first-visit');
+	await screenshot(page, mobile ? 'mobile-start' : 'first-visit');
 	await tab(page, page.getByRole('link', { name: 'Create a key and run this request' }), 'to account');
 	await page.keyboard.press('Enter');
 	await page.waitForURL('**/signin');
-	await signIn(page, 'ben');
+	await signIn(page, mobile ? 'lee' : 'ben');
 	const first = await issue(page);
 	const replacement = await issue(page, 'Rotate');
 	check('old key refused', (await chat(base, null, body('rotated'), { token: first })).status, 401);
-	const scope = await rt.core.fetch('https://gateway.internal/v1/ledger/hold', {
+	const scope = await (await rt.core()).fetch('https://gateway.internal/v1/ledger/hold', {
 		...authorize(replacement), method: 'POST',
 		body: JSON.stringify({ request: 'machine', item: { kind: 'machine', size: 'default' }, max: '0.000000000001' })
 	});
@@ -137,7 +139,7 @@ async function firstVisit(page: Page) {
 	const request = await get(page, 'request-id').innerText();
 	const command = await get(page, 'command').innerText();
 	provider.scenarios.set(request, { '*': { usage, chunks: 3, pause_ms: 100 } });
-	await screenshot(page, 'desktop');
+	await screenshot(page, mobile ? 'mobile-command' : 'desktop');
 	check('documented command', command, chatCommand(base, request));
 	const lines = (await run(command, replacement)).trim().split('\n').map((l) => JSON.parse(l));
 	check('terminal request', [lines[0].type, lines[0].request ?? lines[0].status?.request], ['accepted', request]);
@@ -146,10 +148,23 @@ async function firstVisit(page: Page) {
 	await page.keyboard.press('Enter');
 	await get(page, 'headline').waitFor();
 	check('keyboard request ID', await page.locator('h1 code').innerText(), request);
-	await screenshot(page, 'keyboard');
-	const rows = await inspect(page, 'personal', replacement, request, ['held', 'settled']);
+	await screenshot(page, mobile ? 'mobile-receipt' : 'keyboard');
+	const rows = await inspect(page, account, replacement, request, ['held', 'settled']);
 	check('terminal receipt', equal(lines.at(-1).receipt, rows.at(-1)), true);
-	check('exact small balance', [charged(rows), rows.at(-1)!.balance.spendable], ['0.000760000000', '0.000380000001']);
+	check('exact small balance', [charged(rows), rows.at(-1)!.balance.spendable], ['0.000760000000', mobile ? '0.001140000001' : '0.000380000001']);
+	if (mobile) {
+		// Exercise the literal README examples too. Verify their text before execution.
+		const [post, read] = [...readFileSync('README.md', 'utf8').matchAll(/```bash\n([\s\S]*?)\n```/g)]
+			.map((m) => m[1].replace(/"\$GANNET_ORIGIN([^"]+)"/, "'" + base + "$1'"));
+		check('README commands', [post, read], [chatCommand(base, 'first-visit'), receiptCommand(base, 'first-visit') + '\nunset GANNET_KEY']);
+		provider.scenarios.set('first-visit', { '*': { usage, chunks: 3 } });
+		const stream = (await run(post, replacement)).trim().split('\n').map((l) => JSON.parse(l));
+		const history = await inspect(page, account, replacement, 'first-visit', ['held', 'settled']);
+		check('README stream and GET', [equal(stream.at(-1).receipt, history.at(-1)),
+			equal(JSON.parse(await run(read, replacement)), history), history.at(-1)!.balance.spendable],
+			[true, true, '0.000380000001']);
+		return replacement;
+	}
 	await page.setViewportSize({ width: 375, height: 812 });
 	await screenshot(page, 'mobile');
 	await page.goto(base + '/start?sim=no-capacity');
@@ -206,13 +221,16 @@ async function teams(page: Page, personal: string) {
 	const rows = await inspect(page, 'west', west, 'no-credit', ['denied']);
 	check('unchanged denial', [equal(denied.body.receipt, rows[0]), rows[0].balance.spendable], [true, '0.000000004800']);
 	await choose('east');
-	const token = await issue(page);
+	const initial = await issue(page);
+	const token = await issue(page, 'Rotate');
+	check('retired team key', (await chat(base, null, body('old-team-key'), { token: initial })).status, 401);
 	check('member billing hidden', (await page.goto(base + '/account/billing'))?.status(), 404);
 	check('other team dashboard hidden', (await page.goto(base + '/receipts/no-credit'))?.status(), 404);
 	check('other team API hidden', (await fetch(base + '/v1/receipts/no-credit', authorize(token))).status, 404);
 	const billing = await browser!.newPage();
 	await signIn(billing, 'ana');
 	check('owner billing', (await billing.goto(base + '/account/billing'))?.status(), 200);
+	check('owner reads team funds', await values(billing, 'billing'), ['20.000000000000', '0.000000000000']);
 	await billing.close();
 	await page.goto(base + '/account');
 	const before = provider.log.length;
@@ -257,6 +275,10 @@ try {
 	const personal = await firstVisit(page);
 	await teams(page, personal);
 	await page.close();
+	const mobile = await browser.newPage({ viewport: { width: 375, height: 812 }, isMobile: true, hasTouch: true });
+	mobile.setDefaultTimeout(7500);
+	await firstVisit(mobile, true);
+	await mobile.close();
 	const dev = await browser.newPage({ viewport: { width: 390, height: 844 } });
 	dev.setDefaultTimeout(7500);
 	await signIn(dev, 'dev');

@@ -51,6 +51,7 @@ export async function runtime() {
 	const tickets = {
 		ben: ticket('ben', 'personal', 'east', 'west'),
 		ana: ticket('ana', 'east'),
+		lee: ticket('lee', 'mobile'),
 		cy: ticket('cy', 'west'),
 		dev: ticket('dev', 'interruptions')
 	};
@@ -141,6 +142,7 @@ export async function runtime() {
 		}
 		for (const [id, owner, member, amount] of [
 			['personal', 'ben', null, '0.001140000001'],
+			['mobile', 'lee', null, '0.001900000001'],
 			['east', 'ana', 'ben', '20.000000000000'],
 			['west', 'cy', 'ben', '0.000000004800'],
 			['interruptions', 'ana', 'dev', '9007.199254740995']
@@ -153,7 +155,7 @@ export async function runtime() {
 				purchased: member ? 2 : 1, burst_enabled: false, burst_cap: '0.000000000000'
 			});
 		}
-		return { base, tickets, system, stored, provider, close, reconnect, core: await mf.getWorker(services[0].service) };
+		return { base, tickets, system, stored, provider, close, reconnect, core: () => mf.getWorker(services[0].service) };
 	} catch (e) {
 		await close();
 		throw e;

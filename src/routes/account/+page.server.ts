@@ -3,7 +3,7 @@ import { catalog } from '#lib/server/core.ts';
 import { changeKey, resolveTicket } from '#lib/server/gateway.ts';
 import { error, fail, redirect, type RequestEvent } from '@sveltejs/kit';
 import { headline } from '#lib/contract.ts';
-import { ledger, overview, receiptScenario } from '#lib/server/ledger.ts';
+import { ledger, receiptScenario } from '#lib/server/ledger.ts';
 import { access, forget, identity, keep } from '#lib/server/session.ts';
 
 // The page gets each receipt's own headline, never the balance a receipt recorded: an older receipt's balance
@@ -18,7 +18,7 @@ export const load = async (event) => {
 		model: member && catalog.models.find((m) => m.id === 'deepseek-v4.1-flash-1214'),
 		command: member && chatCommand(event.url.origin, requestId)
 	};
-	const l = member ? await overview(member) : await ledger(event, core, receiptScenario(event.url, core));
+	const l = await ledger(event, core, receiptScenario(event.url, core));
 	const receipts = l.receipts.map((r) => ({ request: r.request, event: r.event, sequence: r.sequence, status: r.status, ...headline(r) }));
 	const summary = l.state === 'complete'
 		? { state: l.state, receipts, balance: l.balance }
