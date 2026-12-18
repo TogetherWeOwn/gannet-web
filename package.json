@@ -18,7 +18,7 @@
 		"contract": "node scripts/check-contract.ts fixtures/v0 fixtures/compatible",
 		"test:contract": "node --test tests/*.test.ts",
 		"test:e2e": "playwright test",
-		"test": "npm run test:contract && npm run build && npm run test:e2e"
+		"test": "npm run contract && npm run test:contract && npm run build && npm run test:e2e"
 	},
 	"devDependencies": {
 		"@axe-core/playwright": "4.14.1",

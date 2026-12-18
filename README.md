@@ -28,4 +28,4 @@ npm run test:e2e         # T4 on desktop and mobile: keyboard, states, axe, comm
 
 Run `node scripts/check-contract.ts fixtures/incompatible` to see the incompatible receipt rejected.
 
-CI runs the same commands on a Boat runner with read-only repository access and no secrets. Nothing here deploys.
+CI runs `npm ci`, `npm run check` and `npm test` (the same commands as above) on a Boat runner. It has read-only repository access and no secrets. Its one check is `gannet-web-ci`, posted by GitHub Actions on every pull request to `main`. No path filters apply, so a PR that changes only a form or a workflow still gets the check. Nothing here deploys.
