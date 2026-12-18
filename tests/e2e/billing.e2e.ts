@@ -1,0 +1,73 @@
+import AxeBuilder from '@axe-core/playwright';
+import { expect, test, type Page } from '@playwright/test';
+
+const path = '/account/billing?billing=';
+
+async function owner(page: Page) {
+	const created = await page.request.post('/sim/v1/identity/worlds');
+	expect(created.status()).toBe(201);
+	const world = await created.json();
+	await page.goto('/signin', { waitUntil: 'networkidle' });
+	await page.getByLabel('Fictional user ID').fill(world.users.ana);
+	await page.getByRole('button', { name: 'Sign in' }).click();
+	await expect(page).toHaveURL(/\/account$/);
+	await page.getByLabel('Switch account').selectOption(world.teams.first);
+	await page.getByRole('button', { name: 'Switch' }).click();
+	await expect(page.getByTestId('account-context')).toContainText(world.teams.first);
+}
+
+test('six owner snapshots show the signed-in plan, exact credit and invoice', async ({ page }) => {
+	await owner(page);
+	for (const [tier, grant] of [['20', '20'], ['100', '105'], ['250', '268'], ['500', '545'], ['1000', '1110'], ['2000', '2250']]) {
+		const response = await page.goto(path + 'usd' + tier);
+		expect(response?.headers()['cache-control']).toBe('no-store');
+		const billing = page.getByTestId('billing');
+		await expect(billing.locator('data').first()).toHaveAttribute('value', grant + '.000000000000');
+		await expect(billing).toContainText('Off');
+		const invoice = page.getByRole('row').filter({ hasText: 'inv1' });
+		await expect(invoice.locator('data').nth(0)).toHaveAttribute('value', tier + '.000000000000');
+		await expect(invoice.locator('data').nth(1)).toHaveAttribute('value', grant + '.000000000000');
+	}
+	const axe = await new AxeBuilder({ page }).withTags(['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa', 'wcag22aa']).analyze();
+	expect(axe.violations).toEqual([]);
+	expect(await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth)).toBeLessThanOrEqual(0);
+});
+
+test('a $95 upgrade still awaits payment after reload. The $5 monthly balance is unchanged', async ({ page }) => {
+	await owner(page);
+	await page.goto(path + 'upgrade');
+	await page.getByRole('button', { name: 'Preview upgrade' }).click();
+	await expect(page.getByTestId('quote').locator('dd')).toHaveText(['$100.00', '$5.00', '$95.00', '$105.00', '$5.00']);
+	const key = await page.getByRole('region', { name: 'Review upgrade' }).locator('input[name=key]').inputValue();
+	await page.getByRole('button', { name: 'Confirm test checkout' }).click();
+	await expect(page.getByRole('status')).toContainText(key);
+	await page.goto(path + 'upgrade');
+	await page.reload();
+	const row = page.getByRole('row').filter({ hasText: key });
+	await expect(row).toHaveCount(1);
+	await expect(row).toContainText('Awaiting payment');
+	await expect(row.locator('data')).toHaveText(['$95.00', '$0.00', '$0.00']);
+	await expect(page.getByTestId('billing').locator('data').first()).toHaveText('$5.00');
+});
+
+test('wallet quotes stay separate from paid invoices, suspended reloads and cancellations', async ({ page }) => {
+	await owner(page);
+	for (const [amount, grant] of [['200', '$204.00'], ['10000', '$12,500.00']]) {
+		await page.goto(path + 'upgrade', { waitUntil: 'networkidle' });
+		await page.getByLabel('Top-up in USD').fill(amount);
+		await page.getByRole('button', { name: 'Preview top-up' }).click();
+		await expect(page.getByTestId('quote').locator('dd').nth(3)).toHaveText(grant);
+	}
+	await page.goto(path + 'declines');
+	await expect(page.getByTestId('reload').locator('dd')).toHaveText(['Suspended', '$200.00', '$400.00', '$0.00', '3']);
+	await page.goto(path + 'cancelled');
+	await expect(page.getByTestId('billing')).toContainText('single Starter limits');
+	await expect(page.getByTestId('billing').locator('data').nth(1)).toHaveText('$203.00');
+	await page.goto(path + 'review');
+	await expect(page.getByRole('alert')).toContainText('under review');
+	await expect(page.getByRole('row').filter({ hasText: 'partial' }).locator('data').last()).toHaveText('$50.00');
+	await expect(page.getByRole('button', { name: 'Preview top-up' })).toHaveCount(0);
+	await page.goto(path + 'unknown');
+	await expect(page.getByRole('alert')).toContainText('unavailable');
+	await expect(page.getByTestId('billing').locator('data')).toHaveCount(0);
+});
