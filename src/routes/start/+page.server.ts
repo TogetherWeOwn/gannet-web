@@ -3,6 +3,12 @@ import { seatsFrom } from '#lib/contract.ts';
 import { api, settle } from '#lib/server/api.ts';
 import { checkCapacity, curl, scenarioFrom, SIM_KEY, simCalls } from '#lib/server/sim.ts';
 
+// The original GLM links distinguished the same two routes by supply status.
+const legacyModels = new Map([
+	['glm-5.3-flash-conditional', 'glm-5.3-flash-fenrirone'],
+	['glm-5.3-flash', 'glm-5.3-flash-openscale']
+]);
+
 // Catalog, quote and capacity are awaited here, not streamed, so the page is complete without JavaScript.
 // During client navigation the layout shows a loading status until this load returns.
 export const load = async (event) => {
@@ -20,7 +26,10 @@ export const load = async (event) => {
 	if (!plan || requested.length > 1) error(400, 'Choose exactly one plan from the catalog.');
 	const seatsText = url.searchParams.get('seats') ?? '1';
 	const seats = seatsFrom(seatsText);
-	const model = catalog.models.find((m) => m.id === url.searchParams.get('model')) ?? catalog.models[0];
+	const models = url.searchParams.getAll('model');
+	const modelId = legacyModels.get(models[0]) ?? models[0];
+	const model = models.length === 0 ? catalog.models[0] : catalog.models.find((m) => m.id === modelId);
+	if (!model || models.length > 1) error(400, 'Choose exactly one model from the catalog.');
 	const scenario = scenarioFrom(url.searchParams.get('sim'));
 	// `?sim=substitute-quote` asks the simulated core for someone else's quote. The generated client resolves only to
 	// the quote for this tier and seat count; its price is gannet-core's and is never recomputed here.
