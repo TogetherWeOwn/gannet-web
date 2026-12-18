@@ -3,7 +3,7 @@
 	import Money from '#lib/Money.svelte';
 	import Scroll from '#lib/Scroll.svelte';
 	import Unreadable from '#lib/Unreadable.svelte';
-	import { invoiceKind, invoiceState, type Purchase } from '#lib/billing.ts';
+	import { invoiceKind, invoiceState, type Action, type Purchase } from '#lib/billing.ts';
 	import { usd, type TierId } from '#lib/contract.ts';
 	import { time } from '#lib/format.ts';
 	import type { PageProps } from './$types';
@@ -12,6 +12,10 @@
 	const plans = $derived(data.state === 'owner' ? data.plans : []);
 	const price = (tier: TierId) => usd(plans.find((p) => p.id === tier)!.seat_price);
 	const result = $derived(form && 'account' in form && form.account === data.account.id && form.by === data.user.id ? form : null);
+
+	function isCheckout(value: unknown): value is Extract<Action, { op: 'checkout' }> {
+		return value !== null && typeof value === 'object' && 'op' in value && value.op === 'checkout';
+	}
 </script>
 
 <svelte:head><title>Billing · Gannet</title></svelte:head>
@@ -74,7 +78,7 @@
 			<h2>Billing is under review</h2>
 			<p>Keep the invoice reference for billing support. Wait for reconciliation before you make another purchase.</p>
 		</div>
-	{:else if result && 'retry' in result && result.retry}
+	{:else if result && 'retry' in result && isCheckout(result.retry)}
 		{@const retry = result.retry}
 		<p>Retry the same checkout for {usd(retry.expected_due)} with the same invoice reference.</p>
 		{@render checkout(retry.purchase, retry.expected_due, retry.expected_grant, retry.expected_reclaim, retry.key, result.revision, 'Retry this checkout')}

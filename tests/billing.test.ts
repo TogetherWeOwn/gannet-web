@@ -57,8 +57,8 @@ test('a member or a stale tab cannot use an owner command', async () => {
 	const cancel = { op: 'cancel', revision: '2', key };
 	assert.equal((await outcome(() => load(page(send, {}, 'member')))).status, 404);
 	assert.equal((await outcome(() => actions.default(page(send, cancel, 'member')))).status, 404);
-	for (const change of [{ account: 'different' }, { by: 'different' }, { revision: 'bad' }, { key: '' }]) {
-		const result = await actions.default(page(send, { ...cancel, ...change }));
+	for (const [name, value] of Object.entries({ account: 'different', by: 'different', revision: 'bad', key: '' })) {
+		const result = await actions.default(page(send, { ...cancel, [name]: value }));
 		assert.ok('status' in result && result.status === 400);
 	}
 	assert.equal(calls, 0);
