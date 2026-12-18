@@ -10,7 +10,7 @@ body:
     id: outcome
     attributes:
       label: Outcome
-      description: Who needs to do what.
+      description: Who needs to do what, in one sentence.
     validations:
       required: true
   - type: textarea
