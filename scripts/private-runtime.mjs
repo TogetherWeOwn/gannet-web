@@ -1,0 +1,139 @@
+// One in-process workerd network, two independently built Workers. Only Web listens.
+// Control requests go to Miniflare's in-process handle, never through SvelteKit.
+import { createHash, createHmac, randomBytes } from 'node:crypto';
+import { mkdtempSync, readFileSync, readdirSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join, resolve } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
+import { Miniflare, convertV4MiniflareOptions } from 'miniflare';
+
+const random = () => randomBytes(32).toString('hex');
+const hash = (value) => createHash('sha256').update(value).digest('hex');
+const gateway = resolve(process.env.GANNET_CORE, 'crates/gateway');
+const { startProvider } = await import(join(gateway, 'test/provider.mjs'));
+export const { chat } = await import(join(gateway, 'test/runtime.mjs'));
+
+export async function runtime() {
+	const provider = await startProvider(0);
+	const persist = mkdtempSync(join(tmpdir(), 'gannet-m6-'));
+	const systemKey = random();
+	const webKey = random();
+	const directory = {};
+	const ticket = (user, ...accounts) => {
+		const value = random();
+		directory[hash(value)] = {
+			user, expires: Date.now() + 900_000, accounts: accounts.map((id) => ({ id, generation: '0' }))
+		};
+		return value;
+	};
+	const tickets = {
+		ben: ticket('ben', 'personal', 'east', 'west'),
+		ana: ticket('ana', 'east'),
+		cy: ticket('cy', 'west'),
+		dev: ticket('dev', 'interruptions')
+	};
+	const routes = JSON.parse(readFileSync(join(gateway, 'wrangler.toml'), 'utf8').split("'''")[1]);
+	for (const r of routes) r.url = `http://127.0.0.1:${provider.port}/${r.id}`;
+	const built = resolve('.svelte-kit/cloudflare');
+	const worker = join(built, 'worker');
+	const settings = JSON.parse(readFileSync('wrangler.jsonc', 'utf8'));
+	const { services, vars } = settings.env.integration;
+	function options(connected) {
+		return convertV4MiniflareOptions({
+			host: '127.0.0.1', port: 0, cf: false, resourcePersistencePath: persist,
+			workers: [{
+				name: settings.name, compatibilityDate: settings.compatibility_date,
+				modulesRoot: worker,
+				modules: ['index.js', ...readdirSync(worker, { recursive: true }).filter((f) => f.endsWith('.js') && f !== 'index.js')]
+					.map((file) => ({ type: 'ESModule', path: join(worker, file) })),
+				bindings: { ...vars, WEB_KEY: webKey, GANNET_ACCESS: JSON.stringify(directory) },
+				serviceBindings: connected ? { [services[0].binding]: services[0].service } : {},
+				assets: { directory: join(built, 'client'), binding: 'ASSETS', routerConfig: { has_user_worker: true } },
+				outboundService: () => { throw new Error('Unexpected Web egress'); }
+			}, {
+				name: services[0].service, compatibilityDate: settings.compatibility_date,
+				modulesRoot: join(gateway, 'build'),
+				modules: [
+					{ type: 'ESModule', path: join(gateway, 'build/index.js') },
+					{ type: 'CompiledWasm', path: join(gateway, 'build/index_bg.wasm') }
+				],
+				durableObjects: { ACCOUNT: { className: 'Account', useSQLite: true }, CAPACITY: { className: 'Capacity', useSQLite: true } },
+				bindings: {
+					SYSTEM_KEY: systemKey, WEB_KEY: webKey, GANNET_MODE: 'synthetic', ROUTES: JSON.stringify(routes),
+					LEASE_MS: '5000', RENEW_MS: '1000', KEEPALIVE_MS: '1000', FIRST_BYTE_TIMEOUT_MS: '1500', SUPPLY_RETRY_MS: '30000'
+				},
+			}]
+		});
+	}
+	let mf;
+	async function close() {
+		await mf?.dispose();
+		await provider.close();
+		rmSync(persist, { recursive: true, force: true });
+	}
+	async function system(account, op, data) {
+		const target = '/system/' + op;
+		const at = String(Date.now());
+		const nonce = random();
+		const body = JSON.stringify(data);
+		const message = ['gannet-system-v1', 'POST', target, account, at, nonce, hash(body)].join('\n');
+		const signature = createHmac('sha256', systemKey).update(message).digest('hex');
+		const core = await mf.getWorker(services[0].service);
+		const r = await core.fetch('https://gateway.internal' + target, {
+			method: 'POST', body,
+			headers: { 'x-gannet-account': account, 'x-gannet-nonce': nonce, 'x-gannet-time': at, 'x-gannet-signature': signature }
+		});
+		if (!r.ok) throw new Error(`${account} ${op} returned ${r.status}`);
+		return { status: r.status, json: await r.json() };
+	}
+	function stored(account, request) {
+		for (const file of readdirSync(persist, { recursive: true }).filter((s) => s.endsWith('.sqlite'))) {
+			const db = new DatabaseSync(join(persist, file), { readOnly: true, readBigInts: true });
+			try {
+				if (!db.prepare("SELECT 1 FROM sqlite_master WHERE name='account'").get()
+					|| db.prepare('SELECT account FROM account').get()?.account !== account) continue;
+				const history = db.prepare(`SELECT e.receipt FROM entry e JOIN entry h ON h.seq=coalesce(e.hold_seq,e.seq)
+					WHERE h.event_key=? AND h.kind IN ('hold','deny') ORDER BY e.seq`).all(request).map((r) => JSON.parse(r.receipt));
+				for (const r of history) {
+					const row = db.prepare(`SELECT SUM(monthly_available) AS monthly, SUM(wallet_available) AS wallet,
+						SUM(monthly_held) AS mh, SUM(wallet_held) AS wh FROM entry WHERE seq<=?`).get(r.sequence);
+					// Compare each stored integer to Rust's wire digits. No floating point or price calculation.
+					if (row.monthly !== BigInt(r.balance.monthly.replace('.', '')) || row.wallet !== BigInt(r.balance.wallet.replace('.', ''))
+						|| row.mh + row.wh !== BigInt(r.balance.held.replace('.', ''))
+						|| row.monthly + row.wallet !== BigInt(r.balance.spendable.replace('.', ''))) throw Error('SQLite balance mismatch');
+				}
+				return history;
+			} finally {
+				db.close();
+			}
+		}
+		throw new Error('Missing account SQLite database');
+	}
+	try {
+		mf = new Miniflare(options(true));
+		const base = (await mf.ready).origin;
+		async function reconnect(connected) {
+			await mf.dispose();
+			mf = new Miniflare({ ...options(connected), port: Number(new URL(base).port) });
+			await mf.ready;
+		}
+		for (const [id, owner, member, amount] of [
+			['personal', 'ben', null, '0.001140000001'],
+			['east', 'ana', 'ben', '20.000000000000'],
+			['west', 'cy', 'ben', '0.000000004800'],
+			['interruptions', 'ana', 'dev', '9007.199254740995']
+		]) {
+			await system(id, 'create', { owner, kind: member ? 'team' : 'personal', name: member ? 'Acme Robotics' : 'Personal' });
+			if (member) await system(id, 'members/add', { by: owner, user: member, role: 'member' });
+			await system(id, 'ledger/credit', { event: 'initial', credit: { source: 'monthly', amount } });
+			await system(id, 'plan', {
+				seat_price: id === 'interruptions' ? '2000.000000000000' : '20.000000000000', members: member ? 2 : 1,
+				purchased: member ? 2 : 1, burst_enabled: false, burst_cap: '0.000000000000'
+			});
+		}
+		return { base, tickets, system, stored, provider, close, reconnect, core: await mf.getWorker(services[0].service) };
+	} catch (e) {
+		await close();
+		throw e;
+	}
+}

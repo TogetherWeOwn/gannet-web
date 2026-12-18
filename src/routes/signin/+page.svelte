@@ -14,7 +14,23 @@
 	</div>
 {/if}
 
-{#if data.available}
+{#if data.integrated}
+	<p>Use the private access ticket for your test account. You can create a model API key after signing in.</p>
+	<form method="POST" action="/signin" class="panel signin">
+		<label for="ticket">Access ticket</label>
+		<input
+			id="ticket"
+			name="ticket"
+			type="password"
+			required
+			autocomplete="off"
+			aria-invalid={form?.unknown ? 'true' : undefined}
+			aria-describedby={form?.unknown ? 'ticket-error' : undefined}
+		/>
+		<button type="submit">Sign in</button>
+		{#if form?.unknown}<p id="ticket-error" role="alert">Access denied. Check your ticket or get a new one.</p>{/if}
+	</form>
+{:else if data.available}
 	<p>
 		<span class="state warn">Test build</span> Sign-in uses fictional users with no password. Real sign-in and recovery
 		come from Gannet's identity service.

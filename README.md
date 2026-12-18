@@ -4,7 +4,7 @@ The Gannet website. It runs SvelteKit on Cloudflare Workers through `@sveltejs/a
 
 ## gannet-core contract
 
-Rust is the price authority. The site reads gannet-core only through `@gannet/contract`, the decoders and client that gannet-core generates. It shows amounts as Rust sent them and does no arithmetic on money.
+Rust is the price authority. The site reads prices and receipt histories through the generated `@gannet/contract` client. Private sessions and key controls use a separate signed Worker binding. It shows amounts as Rust sent them and does no arithmetic on money.
 
 - Web uses `@gannet/contract` 1.1.2-rc.4 from the [gannet-core main build at `71e326e`](https://github.com/TogetherWeOwn/gannet-core/actions/runs/50321520619/artifacts/17238624185). Its source tree matches the revision reviewed in gannet-core #15 (`bb53d05`). The pin in `contract/gannet-contract.pin.json` records both commits and the SHA-256 of the tarball inside the artifact.
 - `npm run contract` checks the tarball against the pin and the installed package against the tarball. It also checks every embedded contract file against its `SHA256SUMS`, and the 1.0.0 manifest against the hash reviewed at `b14ab82`. It checks the 1.1.2-rc.2, 1.1.2-rc.1 and 1.1.1 comparison tarballs against their pins and requires every example they ship to be byte-identical in the installed package; only the manifest, the OpenAPI text and the decoder case list may differ.
@@ -12,7 +12,79 @@ Rust is the price authority. The site reads gannet-core only through `@gannet/co
 
 Rust does not yet publish the snapshot fee, model context and capability, machine specs or supply. The site shows these as "Pending from gannet-core", "Not published" or "Not qualified".
 
-## Simulation
+## Private developer journey
+
+Use a private test ticket at `/signin`. Choose the personal account or a team by ID.
+Open **First request** for model prices, plan limits and the simulated capacity check.
+Open **Account** and select **Create models key**. Store the key once. In Bash run
+`set +x` and `read -rs GANNET_KEY`, paste the key and press Enter. Run the exact
+command on the dashboard. This example uses a fixed request ID for replay.
+
+```bash
+printf 'Authorization: Bearer %s\n' "$GANNET_KEY" | \
+  curl -q -sS -N -H @- "$GANNET_ORIGIN/v1/chat" \
+    -H 'Content-Type: application/json' \
+    -d '{"request":"first-visit","model":"deepseek-v4.1-flash-1214","input_tokens":4000,"max_output_tokens":2000}'
+```
+
+Set `GANNET_ORIGIN` to the private Web origin before using this example.
+The generated command includes the origin and a fresh request ID. Keep that ID.
+If the stream stops, look up the ID on **Receipts**. For the example run
+
+```bash
+printf 'Authorization: Bearer %s\n' "$GANNET_KEY" | \
+  curl -q -sS -N -H @- "$GANNET_ORIGIN/v1/receipts/first-visit"
+unset GANNET_KEY
+```
+
+A pending receipt shows the disputed hold and spendable balance. Wait for usage
+evidence. Replaying the same command returns the recorded outcome. A changed
+payload conflicts. Use **Rotate** or **Revoke** to retire a key. An admitted
+request can still settle. If a key action loses its response, check the list
+and revoke any unused key before issuing another.
+
+### Environment
+
+The `integration` environment binds `GATEWAY` to the private Rust Worker. Both
+Workers need a dedicated `WEB_KEY`. Only Core and the controller receive
+`SYSTEM_KEY`. Only Web receives `GANNET_ACCESS`, a secret JSON map from SHA-256
+hex digests of random 32-byte hex tickets to `{user, expires, accounts}`.
+Expiry is Unix milliseconds. Each account grant is `{id, generation}` with
+a decimal string generation. The rehearsal keeps tickets in memory for 15
+minutes. Signing out clears the HttpOnly cookie. Remove the grant or expire
+the ticket to prevent another sign-in. Rust checks the grant on every read
+and key operation. This is a private synthetic identity source.
+
+Only bearer chat, status, balance and receipt routes cross from the command.
+The dashboard loads the latest 20 visible requests and supports older lookups
+by ID. Rust supplies the current balance independently of the visible history.
+The reviewed package supplies the catalog and quotes. Upstreams, capacity
+and credit are synthetic. No public route, remote provisioning or real funds.
+
+### Reproduce the paired check
+
+Use an isolated Boat sandbox with no inherited credentials or public ingress.
+Use Node 24, Bash, curl, the locked dependencies and Chromium. Build the paired
+Core gateway with `worker-build --release` in `crates/gateway`. With
+`GANNET_CORE` set to the absolute Core checkout, run from Web
+
+```sh
+umask 077
+npm ci --no-audit --no-fund
+npm run build
+node scripts/previous-reader.mjs
+node scripts/private-journey.mjs "$(mktemp -d)/proof"
+```
+
+The previous reader step needs Git history through `ca103d5`. It builds that
+revision's receipt component and pinned client. The harness supplies current
+page data in place of M3's fixed fixture index. The test starts both Worker
+artifacts and SQLite objects locally, limits supplier URLs to loopback and
+checks the rendered command against persisted entries. It removes its state
+on exit. Keep the redacted comparisons and screenshots in private storage.
+The ordinary hosted Web job runs the single-repository checks separately.
+
+## Fixture mode
 
 Capacity and API replies are simulated, and every page says so. No model is called and nothing is on sale.
 
@@ -25,13 +97,12 @@ Capacity and API replies are simulated, and every page says so. No model is call
 
 To check error details, open `/receipts?request=.&sim=foreign-first:.` or `/receipts/req-corrected?sim=wrong-settle:req-corrected`. The alert identifies the failing field without repeating the substituted account or event. The same scenarios work on the account and billing pages in the test build.
 
-M6 points the client at the real API and compares request, cost and balance against the ledger.
 
 ## Accounts and sessions
 
 `/account` shows one account's balance and receipts, and `/account/billing` shows owners the monthly credit and wallet. Both read gannet-core through the same generated client as first use and keep only receipts whose `account` matches. Every request re-checks its session, so removal, re-adding or recovery ends access at once on every tab and device. Account pages are `no-store` with `Vary: Cookie`.
 
-Gannet's identity service arrives in M6, so an ordinary build has no accounts and sign-in says so. `npm run build:test` (`GANNET_TEST_IDENTITY=1`) compiles in fictional users, two teams named Acme Robotics, a Key Lab team for `acct_keys`, and `POST /sim/v1/identity/worlds` and `/events` for removal, re-adding and recovery. `node scripts/test-routes.ts excluded|included` scans the built server to prove where they are present.
+Without an integration binding an ordinary build has no accounts. `npm run build:test` (`GANNET_TEST_IDENTITY=1`) compiles in fictional users, two teams named Acme Robotics, a Key Lab team for `acct_keys`, and `POST /sim/v1/identity/worlds` and `/events` for removal, re-adding and recovery. `node scripts/test-routes.ts excluded|included` scans the built server to prove where they are present.
 
 ## Commands
 

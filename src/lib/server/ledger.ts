@@ -3,6 +3,7 @@
 // request, the same account, every event in sequence order, nothing omitted, duplicated or added. The balance
 // is the newest receipt's, and only when every required history checks out; otherwise there is no balance, and
 // receipts from histories that failed are never shown.
+import { history, type Membership } from './gateway.ts';
 import type { Balance, Client, Receipt, Receipts } from '../contract.ts';
 import { api, check, settle, type Checked } from './api.ts';
 import { manifestOf, receiptFault, requestsOf } from './core.ts';
@@ -68,6 +69,21 @@ export async function ledger(event: Parameters<typeof api>[0], account: string |
 	const failures = read.flatMap((r): Failure[] => (r.failure ? [{ request: r.request, ...r.failure }] : []));
 	if (failures.length) return { state: 'incomplete', required: required.length, receipts, failures };
 	return { state: 'complete', receipts, balance: receipts[0]?.balance ?? null };
+}
+
+// Read exactly the histories in the Rust snapshot. A concurrent settlement can invalidate
+// the manifest. Withhold the balance and let a fresh read take a new snapshot.
+export async function overview(member: Membership): Promise<Ledger> {
+	const { requests, balance } = member.dashboard;
+	const receipts: Receipt[] = [];
+	const failures: Failure[] = [];
+	for (const { request } of requests) {
+		const latest = (await history(member, request).catch(() => null))?.at(-1);
+		if (latest) receipts.push(latest);
+		else failures.push({ request, problem: 'mismatch', detail: 'Receipt unavailable. Refresh to check again.' });
+	}
+	if (failures.length) return { state: 'incomplete', required: requests.length, receipts, failures };
+	return { state: 'complete', receipts, balance };
 }
 
 // A page's `?sim=` receipt scenario, passed on as `Gannet-Simulate` only when it names one for this account.

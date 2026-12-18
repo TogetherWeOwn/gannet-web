@@ -181,35 +181,51 @@
 				{/if}
 			</p>
 
-			<h2 id="command-heading">Run a request</h2>
-			<p>This command calls the <strong>simulation</strong>, not a model. The key is a public placeholder, not a secret.</p>
-			<Scroll labelledby="command-heading"><pre class="command"><code data-testid="command">{data.command}</code></pre></Scroll>
-			<button type="button" onclick={copy}>Copy command</button>
-			<span role="status">{copied}</span>
-			<p data-testid="expect">
-				{#if capacity.supply === 'available'}
-					Expect a request ID, the amount and your balance, and <code>gannet.receipt.url</code>. Open that URL or look
-					the request up on <a href="/receipts">Receipts</a>.
+			{#if data.integrated}
+				{#if capacity.supply === 'available' && model.id === 'deepseek-v4.1-flash-1214'}
+					<p><a href="/account">Create a key and run this request</a> through the private gateway.</p>
 				{:else if capacity.supply === 'none'}
-					Expect a supply error. No hold is taken and nothing is charged.
+					<p>Wait for supply to recover and <a href={scenarioHref('default')}>check capacity again</a>.</p>
 				{:else}
-					Expect a not-qualified error. No hold is taken and nothing is charged.
+					<p>
+						The private command uses
+						<a href="/start?model=deepseek-v4.1-flash-1214">DeepSeek V4.1 Flash 1214</a>.
+						Check its price and capacity before continuing.
+					</p>
 				{/if}
-			</p>
+			{:else}
+				<h2 id="command-heading">Run a request</h2>
+				<p>This command calls the <strong>simulation</strong>, not a model. The key is a public placeholder, not a secret.</p>
+				<Scroll labelledby="command-heading"><pre class="command"><code data-testid="command">{data.command}</code></pre></Scroll>
+				<button type="button" onclick={copy}>Copy command</button>
+				<span role="status">{copied}</span>
+				<p data-testid="expect">
+					{#if capacity.supply === 'available'}
+						Expect a request ID, the amount and your balance, and <code>gannet.receipt.url</code>. Open that URL or look
+						the request up on <a href="/receipts">Receipts</a>.
+					{:else if capacity.supply === 'none'}
+						Expect a supply error. No hold is taken and nothing is charged.
+					{:else}
+						Expect a not-qualified error. No hold is taken and nothing is charged.
+					{/if}
+				</p>
+			{/if}
 		{/if}
 	</div>
 </section>
 
-<section aria-labelledby="examples-heading">
-	<h2 id="examples-heading">Every receipt state</h2>
-	<p>Each command replays one of gannet-core's receipt examples. The reply carries the request, amount and balance.</p>
-	{#each data.examples as e (e.request)}
-		<h3 id="example-{e.request}">{STATUS[e.status]}: <a href={receiptHref(e.request)}><code>{e.request}</code></a></h3>
-		<Scroll labelledby="example-{e.request}"
-			><pre class="command"><code data-testid="example-{e.request}">{e.command}</code></pre></Scroll
-		>
-	{/each}
-</section>
+{#if !data.integrated}
+	<section aria-labelledby="examples-heading">
+		<h2 id="examples-heading">Every receipt state</h2>
+		<p>Each command replays one of gannet-core's receipt examples. The reply carries the request, amount and balance.</p>
+		{#each data.examples as e (e.request)}
+			<h3 id="example-{e.request}">{STATUS[e.status]}: <a href={receiptHref(e.request)}><code>{e.request}</code></a></h3>
+			<Scroll labelledby="example-{e.request}"
+				><pre class="command"><code data-testid="example-{e.request}">{e.command}</code></pre></Scroll
+			>
+		{/each}
+	</section>
+{/if}
 
 <section aria-labelledby="sim-heading">
 	<h2 id="sim-heading">Simulation states</h2>
@@ -222,10 +238,12 @@
 		{/each}
 		<li><a href={scenarioHref('substitute-quote')}>Quote for another plan</a></li>
 	</ul>
-	<p>
-		The simulated API also accepts <code>Gannet-Simulate: no-capacity</code> or <code>failure</code> on any chat
-		request.
-	</p>
+	{#if !data.integrated}
+		<p>
+			The simulated API also accepts <code>Gannet-Simulate: no-capacity</code> or <code>failure</code> on any chat
+			request.
+		</p>
+	{/if}
 </section>
 
 <style>

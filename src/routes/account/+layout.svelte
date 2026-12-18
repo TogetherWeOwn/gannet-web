@@ -33,7 +33,11 @@
 		<select id="switch-account" name="account">
 			{#each data.accounts as a (a.account.id)}
 				<option value={a.account.id} selected={a.account.id === data.account.id}>
-					{a.account.name} ({KIND[a.account.kind]}, {ROLE[a.role]}) · {a.account.id}
+					{#if data.integrated}
+						{a.account.id} · {a.account.name} ({ROLE[a.role]})
+					{:else}
+						{a.account.name} ({KIND[a.account.kind]}, {ROLE[a.role]}) · {a.account.id}
+					{/if}
 				</option>
 			{/each}
 		</select>
@@ -69,12 +73,15 @@
 		font-weight: 700;
 	}
 	.switch {
+		min-width: 0;
+		max-width: 100%;
 		display: flex;
 		flex-wrap: wrap;
 		gap: 0.5rem;
 		align-items: center;
 	}
 	.switch select {
+		min-width: 0;
 		max-width: 100%;
 	}
 	.quiet {

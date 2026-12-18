@@ -6,7 +6,7 @@
 	import { count, item, METER, STATUS, time } from '#lib/format.ts';
 	import type { receipt } from './server/receipt.ts';
 
-	let { data }: { data: Awaited<ReturnType<typeof receipt>> } = $props();
+	let { data, integrated = false }: { data: Awaited<ReturnType<typeof receipt>>; integrated?: boolean } = $props();
 	const history = $derived(data.history.state === 'ok' ? data.history.value : null);
 	const r = $derived(history ? history[history.length - 1] : null);
 	const modelId = $derived(r && r.item.kind === 'model' ? r.item.model : undefined);
@@ -36,7 +36,8 @@
 			case 'denied':
 				return {
 					tone: 'bad',
-					note: `Nothing was charged. This request needed ${usd(r.required)} and ${usd(r.spendable)} was spendable. Add wallet credit or wait for the monthly reset.`
+					note: `Nothing was charged. This request needed ${usd(r.required)} and ${usd(r.spendable)} was spendable. ` +
+						(integrated ? 'Check your test credit before starting a new request.' : 'Add wallet credit or wait for the monthly reset.')
 				};
 			case 'corrected':
 				return {
@@ -61,11 +62,17 @@
 {:else if r && s && head}
 	<p>
 		<span class="state {s.tone}" data-testid="status">{STATUS[r.status]}</span>
-		<span class="state warn">Simulated</span>
+		<span class="state warn">{integrated ? 'Simulated supplier' : 'Simulated'}</span>
 	</p>
 	<div class="panel {s.tone === 'bad' ? 'alert' : ''}" data-testid="headline">
 		<p class="headline">{head.label}: <strong><Money amount={head.amount} /></strong></p>
 		<p>{s.note}</p>
+		{#if integrated && (r.status === 'held' || r.status === 'pending')}
+			<p>
+				Keep this request ID. <a href={data.href} data-sveltekit-reload>Check for an update</a> without
+				running the command again. If the hold persists, give support the ID and keep your key private.
+			</p>
+		{/if}
 	</div>
 
 	{#if s.split}
@@ -159,10 +166,18 @@
 {/if}
 
 <h2 id="read-heading">Read this history</h2>
-<p>This page is <code data-testid="receipt-href">{data.href}</code>. The simulated API serves the same history:</p>
+<p>
+	This page is <code data-testid="receipt-href">{data.href}</code>.
+	{#if integrated}
+		Use a current model API key for this account in <code>GANNET_KEY</code> to read the same history from the API.
+	{:else}
+		The simulated API serves the same history:
+	{/if}
+</p>
 <Scroll labelledby="read-heading"><pre class="command"><code data-testid="read-command">{data.command}</code></pre></Scroll>
 
 <p><a href="/receipts">Find another receipt</a></p>
+{#if integrated}<p><a href="/account">Return to account</a></p>{/if}
 
 <style>
 	.headline {
