@@ -1,10 +1,18 @@
 <script lang="ts">
+	import Receipt from '#lib/Receipt.svelte';
+	import { receiptHref } from '#lib/receipts.ts';
 	import type { PageProps } from './$types';
 
 	let { data }: PageProps = $props();
 </script>
 
-<svelte:head><title>Receipts · Gannet</title></svelte:head>
+<svelte:head>
+	{#if !data.receipt}<title>Receipts · Gannet</title>{/if}
+</svelte:head>
+
+{#if data.receipt}
+	<Receipt data={data.receipt} />
+{:else}
 
 <h1>Receipts</h1>
 <p>
@@ -21,9 +29,10 @@
 <h2>Simulated receipts</h2>
 <ul>
 	{#each data.requests as request (request)}
-		<li><a href="/receipts/{request}"><code>{request}</code></a></li>
+		<li><a href={receiptHref(request)}><code>{request}</code></a></li>
 	{/each}
 </ul>
+{/if}
 
 <style>
 	.lookup {

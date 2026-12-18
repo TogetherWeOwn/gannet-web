@@ -1,5 +1,5 @@
 // Labels and number formatting. Money is formatted by `usd` in contract.ts from Rust's strings, never here.
-import type { Item, MachineSize, Meter, ModelStatus, Receipt, Tier } from './contract.ts';
+import type { Factor, Feature, Item, MachineSize, Meter, ModelStatus, Receipt, Tier } from './contract.ts';
 
 export const count = (n: number): string => n.toLocaleString('en-US');
 
@@ -13,8 +13,22 @@ const utc = new Intl.DateTimeFormat('en-GB', {
 });
 export const time = (ms: number): string => `${utc.format(new Date(ms))} UTC`;
 
-// Rust tiers carry no ID or name, so a plan is known by its whole-dollar seat price.
-export const planId = (t: Tier): string => t.seat_price.split('.')[0];
+// 1.0.0 tiers carry no ID, so that catalog's plans are known by their whole-dollar seat price.
+export const tierKey = (t: Tier): string => t.seat_price.split('.')[0];
+
+// A Rust multiplier string such as "1.25", shown as sent.
+export const factor = (f: Factor): string => `×${f}`;
+
+export const FEATURE: Record<Feature, string> = {
+	large_machines: 'Large machines',
+	named_snapshots: 'Named snapshots',
+	extra_large_machines: 'Extra large machines',
+	event_notifications: 'Event notifications',
+	usage_export: 'Usage export',
+	network_controls: 'Network controls',
+	scoped_credentials: 'Scoped credentials',
+	priority_support: 'Priority support'
+};
 
 export const MODEL_STATUS: Record<ModelStatus, string> = {
 	pilot: 'Pilot',

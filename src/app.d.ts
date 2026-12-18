@@ -1,5 +1,17 @@
+import type { Access } from '#lib/server/session.ts';
+
 declare global {
-	namespace App {}
+	// True only in `npm run build:test`: compiles in the fictional identities and their event routes.
+	const __GANNET_TEST_IDENTITY__: boolean;
+
+	namespace App {
+		interface Locals {
+			// The session's current authority, re-checked on this request, or null.
+			access: Access | null;
+			// True when this request carried a session that has since ended.
+			ended: boolean;
+		}
+	}
 }
 
 export {};

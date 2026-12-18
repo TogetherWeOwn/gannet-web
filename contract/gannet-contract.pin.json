@@ -1,0 +1,53 @@
+{
+	"package": "@gannet/contract",
+	"version": "1.1.2-rc.4",
+	"tarball": "vendor/gannet-contract-1.1.2-rc.4.tgz",
+	"sha256": "a535c06bef2fed600a03effc5cfd911936035cee12c22d53d8f58de9cd99757c",
+	"reviewed": false,
+	"source": {
+		"repository": "TogetherWeOwn/gannet-core",
+		"pull_requests": [15],
+		"commit": "bb53d05f1747a52f297d540f35000ed6b7ff2155"
+	},
+	"previous_manifest_sha256": {
+		"1.0.0": "9a1718fb7742c62edd00c2759f689a739a36a9c93bb1849e448467cdd1f9431c"
+	},
+	"comparisons": [
+		{
+			"version": "1.1.2-rc.2",
+			"tarball": "vendor/gannet-contract-1.1.2-rc.2.tgz",
+			"sha256": "34f739957e6950e8c49ab127314b33dbb018caf1e6ab17e4d5e8b0bcf8f9f9f6",
+			"reviewed": false,
+			"source": {
+				"repository": "TogetherWeOwn/gannet-core",
+				"pull_requests": [14],
+				"commit": "6c969f12b69e2b87dedd2db74a90a036ef2cdf20"
+			},
+			"manifest_sha256": "c205a3dedc693970997ed8b7ddfa1573ce1695a95e9b007796580f778a6dc105"
+		},
+		{
+			"version": "1.1.2-rc.1",
+			"tarball": "vendor/gannet-contract-1.1.2-rc.1.tgz",
+			"sha256": "5fea5d04690cc02c922af233e6b6c44979c5b0f9bbed861d239e41a4898067f2",
+			"reviewed": false,
+			"source": {
+				"repository": "TogetherWeOwn/gannet-core",
+				"pull_requests": [],
+				"commit": "99743179cabecef6e7e2e5c80a56b3891283e9f1"
+			},
+			"manifest_sha256": "fecf1dd2652781973e3e9af8da33cd2734cebfdc699f1b21ccfdb8ea8cdc9173"
+		},
+		{
+			"version": "1.1.1",
+			"tarball": "vendor/gannet-contract-1.1.1.tgz",
+			"sha256": "9087474fde11f724c291790ebba6d049804cad0cf59b7f11f606fc80e3c69a08",
+			"reviewed": false,
+			"source": {
+				"repository": "TogetherWeOwn/gannet-core",
+				"pull_requests": [7, 10],
+				"commit": "71b733d888a87f7180f3c284235676051eae1107"
+			},
+			"manifest_sha256": "4da8c58c8f25a07237801e8e44865b8022d39c3f2888a0e2240688031994a20b"
+		}
+	]
+}

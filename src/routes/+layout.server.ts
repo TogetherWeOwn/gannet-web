@@ -1,3 +1,5 @@
-import { catalog, source } from '#lib/server/core.ts';
+import pin from '../../contract/gannet-contract.pin.json' with { type: 'json' };
 
-export const load = () => ({ priceVersion: catalog.price_version, source });
+export const load = () => ({
+	contract: { version: pin.version, commit: pin.source.commit, reviewed: pin.reviewed, pullRequests: pin.source.pull_requests }
+});

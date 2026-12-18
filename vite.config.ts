@@ -3,6 +3,10 @@ import { sveltekit } from '@sveltejs/kit/vite';
 import { defineConfig } from 'vite';
 
 export default defineConfig({
+	define: {
+		// The fictional identities and their event routes exist only in a test build. An ordinary build drops them.
+		__GANNET_TEST_IDENTITY__: JSON.stringify(process.env.GANNET_TEST_IDENTITY === '1')
+	},
 	plugins: [
 		sveltekit({
 			compilerOptions: {

@@ -2,40 +2,50 @@
 
 The Gannet website. It runs SvelteKit on Cloudflare Workers through `@sveltejs/adapter-cloudflare`. A developer can check a model's price, the plan's caps and the model's capacity before the first request, then read the receipt afterward.
 
-## gannet-core contract v1
+## gannet-core contract
 
-Rust is the price authority. The site reads gannet-core's contract v1 and shows its amounts as sent. It does no arithmetic on money.
+Rust is the price authority. The site reads gannet-core only through `@gannet/contract`, the decoders and client that gannet-core generates. It shows amounts as Rust sent them and does no arithmetic on money.
 
-- `contract/gannet-core-v1/` is a byte-for-byte copy of gannet-core `contract/v1`, with its `SHA256SUMS`. It holds the catalog, both JSON Schemas and seven receipt examples.
-- `contract/gannet-core-v1.pin.json` pins the reviewed commit and the SHA-256 of that manifest.
-- `src/lib/contract/*.gen.ts` are TypeScript types generated from the vendored schemas. Do not edit them.
-- `src/lib/contract.ts` is the parser. It checks the contract version, refuses any integer JSON could have rounded, refuses amounts above 9223372.036854775807, and then validates against the vendored schema. Additive fields pass.
+- This local comparison uses the unreviewed `@gannet/contract` 1.1.2-rc.4 from gannet-core #15 at `bb53d05`. The source and SHA-256 are in `contract/gannet-contract.pin.json`.
+- `npm run contract` checks the tarball against the pin and the installed package against the tarball. It also checks every embedded contract file against its `SHA256SUMS`, and the 1.0.0 manifest against the hash reviewed at `b14ab82`. It checks the 1.1.2-rc.2, 1.1.2-rc.1 and 1.1.1 comparison tarballs against their pins and requires every example they ship to be byte-identical in the installed package; only the manifest, the OpenAPI text and the decoder case list may differ.
+- `src/lib/contract.ts` re-exports the decoders and client unchanged, including their amount range check, and adds seat parsing and formatting. The client resolves only to the quote for the tier and seats asked for, and only to a non-empty history of the request asked for in sequence order. Anything else is a `ContractError` with its JSONPath, which the pages show as contract damage.
 
-To move to a new reviewed commit, check it out in a gannet-core clone and run `node scripts/contract.ts sync <path>`. The command refuses a checkout that is not at the pinned commit or whose files do not match `SHA256SUMS`. Edit the pin first.
-
-Rust does not yet publish ceilings, machine start windows, burst price bands, the snapshot fee, seat pooling, model context and capability, machine specs or supply. The site shows these as "Pending from gannet-core", "Not published" or "Not qualified". It does not fill them in.
+Rust does not yet publish the snapshot fee, model context and capability, machine specs or supply. The site shows these as "Pending from gannet-core", "Not published" or "Not qualified".
 
 ## Simulation
 
 Capacity and API replies are simulated, and every page says so. No model is called and nothing is on sale.
 
-- `POST /sim/v1/chat/completions` and `POST /sim/v1/machines` replay the Rust receipt example for the model or machine size. The `Gannet-Simulate` header picks the state (`held`, `pending`, `denied`, `released`) or a failure (`no-capacity`, `failure`). The reply carries the request ID, amount, balance and receipt URL.
-- `GET /sim/v1/receipts/<request>` returns the raw Rust receipt.
-- `/start` shows a `curl` command for every receipt state. `req-incompatible` is Rust's settled example without `charged.total`, and the receipt page refuses it.
+- `GET /sim/v1/catalog`, `/sim/v1/plans/<tier>/quote?seats=` and `/sim/v1/receipts/<request>` serve the package's own Rust texts, so the pages exercise the generated client. Quotes exist only for Rust's examples. Other seat counts get `quote_not_simulated` and are never computed. `Gannet-Simulate: contract-1.0.0` on the catalog serves the 1.0.0 catalog. `Gannet-Simulate: substitute` on a quote (or `?sim=substitute-quote` on `/start`) answers with Rust's quote for another tier and seat count. The generated client refuses it.
+- A request key is any printable text, so a URL path can lose it: `.` and `..` resolve away, and `%2e` would decode into another key. Those two keys are read at `/receipts?request=<key>` and `GET /sim/v1/receipts?request=<key>`, which take exactly one `request` and serve no other key. Every other key has its own path, encoded once: `%2e` is `/receipts/%252e` and `a/b` is `/receipts/a%2Fb`. The lookup form moves any other key to its path unchanged, never trimmed, and refuses two keys or an empty one. The simulated receipts routes refuse, as `400 invalid_request`, every target gannet-core refuses that reaches them: a second or other parameter, an encoded `%2E`, a non-dot key in the query, and a query or a dot key on the path.
+- Receipts belong to an account. The simulation indexes every history by the account and request its receipts name, never by file name (Rust stores `.` as `receipts/dot.json`). Each simulated key reads one account: `gnt_sim_public_placeholder` reads Rust's example account, `acct_fixture`. A receipt page reads the signed-in account's gannet-core account, or `acct_fixture` when nobody is signed in, and shows its key in the displayed command. A key that account doesn't hold is a 404, whoever else holds it. The test build adds a second account, `acct_keys` (key `gnt_sim_test_keys`, the Key Lab team), with its own `.` and `..`, the literal names `dot` and `dot-dot`, and `%2e`, `%2E%2E`, `a/b`, `a+b` and `a&b`.
+- Each opening event uses the request ID. Two accounts can share an opening ID. The client checks that a history stays within one account and that corrections refer to its settlement. Web checks the expected account and every event against that account's manifest.
+- `POST /sim/v1/chat/completions` and `/sim/v1/machines` reply with the latest receipt of the first Rust history for that item and state. A later history with the same item and state (`.` repeats `req-settled`, `..` repeats `req-released`) and the correction are read back by key instead.
+- `Gannet-Simulate` on `/sim/v1/receipts/<request>` (or `?sim=` on `/account`, `/account/billing` and `/receipts/<request>`) takes `<kind>:<request>` with kind `damage`, `missing`, `refuse`, `empty`, `truncate`, `duplicate`, `reorder`, `substitute`, `mix`, `foreign`, `foreign-first`, `foreign-last`, `wrong-settle`, `rename` or `zero`, or `fail-all`. It applies to that request of the account the key reads, and to no other account's. `unsafe:req-settled` serves Rust's damaged history, a reply for `req-settled` with an unsafe sequence. `substitute` and `mix` use another of the same account's histories. The generated client refuses `empty`, `duplicate`, `reorder`, `substitute` and `mix` itself. The site checks every reply it accepts against the simulated core's index of each request's account and events, which refuses `truncate`, `foreign` and `rename`. The receipt page shows a history only when it is exactly that request's; otherwise it shows none of it. An account's balance shows only when every history its ledger needs is exactly that history; otherwise both pages say which failed and why, show no balance, and leave out that reply's receipts. `zero` is a genuine $0 balance and shows as money.
 
-M6 replaces the simulation with the real gateway and compares request, cost and balance against the ledger. Main at `457ff27` is the last build of the v0 client.
+To check error details, open `/receipts?request=.&sim=foreign-first:.` or `/receipts/req-corrected?sim=wrong-settle:req-corrected`. The alert identifies the failing field without repeating the substituted account or event. The same scenarios work on the account and billing pages in the test build.
+
+M6 points the client at the real API and compares request, cost and balance against the ledger.
+
+## Accounts and sessions
+
+`/account` shows one account's balance and receipts, and `/account/billing` shows owners the monthly credit and wallet. Both read gannet-core through the same generated client as first use and keep only receipts whose `account` matches. Every request re-checks its session, so removal, re-adding or recovery ends access at once on every tab and device. Account pages are `no-store` with `Vary: Cookie`.
+
+Gannet's identity service arrives in M6, so an ordinary build has no accounts and sign-in says so. `npm run build:test` (`GANNET_TEST_IDENTITY=1`) compiles in fictional users, two teams named Acme Robotics, a Key Lab team for `acct_keys`, and `POST /sim/v1/identity/worlds` and `/events` for removal, re-adding and recovery. `node scripts/test-routes.ts excluded|included` scans the built server to prove where they are present.
 
 ## Commands
 
 ```sh
 npm ci
 npm run check            # wrangler types, svelte-check
-npm run contract         # vendored bytes match the pinned manifest, generated types are current
-npm run test:contract    # node --test: Rust examples parse; missing totals, numeric money, other versions,
-                         # unsafe integers and out-of-range amounts are refused; added fields pass
+npm run contract         # tarball, installed package and embedded SHA256SUMS match the pin
+npm run test:contract    # node --test: all 51 Rust cases, the client, ±(2^53 - 1), the amount range,
+                         # 1.0.0 and 1.1.1 compatibility and quotes for all six tiers
 npm run build
 npx playwright install chromium
+npm run build:test       # adds the fictional identities; npm test checks both builds with scripts/test-routes.ts
 npm run test:e2e         # T4 on desktop and mobile: every receipt state, six plans, keyboard, no-JS, failures, axe
+                         # T5 web sessions: removal, re-add, recovery, same-name teams, owner billing
 ```
 
 CI runs `npm ci`, `npm run check` and `npm test` (the same commands as above) on a Boat runner. It has read-only repository access and no secrets. Its one check is `gannet-web-ci`, posted by GitHub Actions on every pull request to `main`. No path filters apply, so a PR that changes only a form or a workflow still gets the check. Nothing here deploys.

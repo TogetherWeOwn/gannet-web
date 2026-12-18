@@ -1,9 +1,10 @@
 // The simulated API. It replays gannet-core's receipt examples and never computes a price.
 // M6 replaces it with the real gateway and compares request, cost and balance against the ledger.
 import { headline, type ModelPrice, type Receipt } from '../contract.ts';
-import { catalog, rawReceipt, receipt, receipts } from './core.ts';
+import { receiptHref, simReceiptsPath } from '../receipts.ts';
+import { catalog, latest, SIM_KEY } from './core.ts';
 
-export const SIM_KEY = 'gnt_sim_public_placeholder';
+export { SIM_KEY };
 
 // Capacity is web-owned simulation data until gannet-core publishes supply. Pilot models simulate
 // available capacity, and every other model simulates supply that is not qualified.
@@ -32,7 +33,8 @@ export async function checkCapacity(scenario: Scenario, model: ModelPrice): Prom
 	}
 }
 
-// One call per Rust example, so every receipt state has a command that produces it.
+// One call per Rust example. A call replays the first example for its item and state, so a later example with the
+// same item and state, and every correction, is read back from the receipts API instead.
 export type SimCall = {
 	readonly request: string;
 	readonly status: Receipt['status'];
@@ -42,10 +44,13 @@ export type SimCall = {
 	readonly body?: Record<string, unknown>;
 };
 
+const sameItem = (a: Receipt, b: Receipt) =>
+	a.item.kind === 'model' ? b.item.kind === 'model' && b.item.model === a.item.model : b.item.kind === 'machine' && b.item.size === a.item.size;
+
 export function simCall(r: Receipt): SimCall {
 	const simulate = r.status === 'settled' ? undefined : r.status;
-	if (r.status === 'corrected') {
-		return { request: r.request, status: r.status, method: 'GET', path: `/sim/v1/receipts/${r.request}` };
+	if (r.status === 'corrected' || latest().find((c) => sameItem(r, c) && c.status === r.status) !== r) {
+		return { request: r.request, status: r.status, method: 'GET', path: simReceiptsPath(r.request) };
 	}
 	if (r.item.kind === 'machine') {
 		return { request: r.request, status: r.status, method: 'POST', path: '/sim/v1/machines', simulate, body: { size: r.item.size } };
@@ -60,10 +65,13 @@ export function simCall(r: Receipt): SimCall {
 	};
 }
 
-export const simCalls = (): SimCall[] => receipts().map(simCall);
+export const simCalls = (): SimCall[] => latest().map(simCall);
 
-export function curl(origin: string, call: Omit<SimCall, 'request' | 'status'>): string {
-	const lines = [`curl -sS ${call.method === 'GET' ? '' : '-X POST '}${origin}${call.path}`, `-H 'Authorization: Bearer ${SIM_KEY}'`];
+// One shell word, whatever it holds: a request key may carry ?, &, # or a quote.
+const quoted = (word: string) => `'${word.replaceAll("'", `'\\''`)}'`;
+
+export function curl(origin: string, call: Omit<SimCall, 'request' | 'status'>, key: string): string {
+	const lines = [`curl -sS ${call.method === 'GET' ? '' : '-X POST '}${quoted(origin + call.path)}`, `-H 'Authorization: Bearer ${key}'`];
 	if (call.simulate) lines.push(`-H 'Gannet-Simulate: ${call.simulate}'`);
 	if (call.body) lines.push(`-H 'Content-Type: application/json'`, `-d '${JSON.stringify(call.body)}'`);
 	return lines.join(' \\\n  ');
@@ -85,11 +93,7 @@ const HTTP_STATUS: Record<Receipt['status'], number> = {
 	corrected: 200
 };
 
-function respond(request: string, origin: string): SimResponse {
-	const found = receipt(request);
-	if (found === undefined) return error(404, 'receipt_not_found', `No receipt for request ${request}.`);
-	if (found.state === 'incompatible') return error(502, 'incompatible_receipt', found.detail);
-	const r = found.value;
+function respond(r: Receipt, origin: string): SimResponse {
 	const head = headline(r);
 	const failure =
 		r.status === 'denied'
@@ -114,7 +118,7 @@ function respond(request: string, origin: string): SimResponse {
 				receipt: {
 					request: r.request,
 					status: r.status,
-					url: `${origin}/receipts/${r.request}`,
+					url: `${origin}${receiptHref(r.request)}`,
 					label: head.label,
 					amount: head.amount,
 					balance: r.balance
@@ -129,10 +133,10 @@ const unauthorized = () => error(401, 'invalid_api_key', 'Unknown or revoked key
 
 // Without a Gannet-Simulate header the reply is the settled example, or the only state Rust has an example for.
 function replay(match: (r: Receipt) => boolean, simulate: string | null, what: string, origin: string): SimResponse {
-	const candidates = receipts().filter(match);
+	const candidates = latest().filter(match);
 	const outcome = simulate ?? (candidates.find((c) => c.status === 'settled') ?? candidates[0])?.status ?? 'settled';
 	const r = candidates.find((c) => c.status === outcome);
-	if (r) return respond(r.request, origin);
+	if (r) return respond(r, origin);
 	const known = candidates.map((c) => c.status).join(', ') || 'none';
 	return error(400, 'no_simulation_example', `gannet-core has no ${outcome} example for ${what}. Examples: ${known}.`);
 }
@@ -161,11 +165,4 @@ export function simulateMachine(authorization: string | null, simulate: string |
 	const machine = catalog.machines.find((m) => m.size === size);
 	if (!machine) return error(404, 'size_not_found', `No machine size ${String(size)}.`);
 	return replay((r) => r.item.kind === 'machine' && r.item.size === machine.size, simulate, `${machine.size} machines`, origin);
-}
-
-export function simulateReceipt(authorization: string | null, request: string): SimResponse {
-	if (!authorized(authorization)) return unauthorized();
-	const value = rawReceipt(request);
-	if (value === undefined) return error(404, 'receipt_not_found', `No receipt for request ${request}.`);
-	return { status: 200, body: value as Record<string, unknown> };
 }

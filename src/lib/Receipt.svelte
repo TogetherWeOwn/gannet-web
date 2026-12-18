@@ -1,0 +1,177 @@
+<script lang="ts">
+	import Money from '#lib/Money.svelte';
+	import Incompatible from '#lib/Incompatible.svelte';
+	import Scroll from '#lib/Scroll.svelte';
+	import { headline, usd, type Receipt, type Split } from '#lib/contract.ts';
+	import { count, item, METER, STATUS, time } from '#lib/format.ts';
+	import type { receipt } from './server/receipt.ts';
+
+	let { data }: { data: Awaited<ReturnType<typeof receipt>> } = $props();
+	const history = $derived(data.history.state === 'ok' ? data.history.value : null);
+	const r = $derived(history ? history[history.length - 1] : null);
+	const modelId = $derived(r && r.item.kind === 'model' ? r.item.model : undefined);
+	const modelName = $derived(data.models.find((m) => m.id === modelId)?.name);
+
+	type Story = { tone: 'ok' | 'warn' | 'bad'; note: string; split?: { caption: string; value: Split } };
+
+	// Exhaustive over the contract's statuses: a new status fails the type check until it has a story.
+	function story(r: Receipt): Story {
+		switch (r.status) {
+			case 'held':
+				return { tone: 'warn', note: 'Held while the request runs. Nothing is charged yet.', split: { caption: 'Held from', value: r.held } };
+			case 'pending':
+				return {
+					tone: 'warn',
+					note: 'Held, not charged. Usage is not known yet, so the hold stays until it is reconciled.',
+					split: { caption: 'Held from', value: r.disputed }
+				};
+			case 'settled':
+				return { tone: 'ok', note: `Charged. ${usd(r.released.total)} of the hold was released.`, split: { caption: 'Paid from', value: r.charged } };
+			case 'released':
+				return {
+					tone: 'ok',
+					note: `Nothing was charged. ${r.reason === 'not_dispatched' ? 'The work was never started.' : 'Reconciliation found nothing to charge.'} The hold was released.`,
+					split: { caption: 'Released to', value: r.released }
+				};
+			case 'denied':
+				return {
+					tone: 'bad',
+					note: `Nothing was charged. This request needed ${usd(r.required)} and ${usd(r.spendable)} was spendable. Add wallet credit or wait for the monthly reset.`
+				};
+			case 'corrected':
+				return {
+					tone: 'ok',
+					note: `Refunded for a billing error in event ${r.corrects.event} (sequence ${r.corrects.sequence}).`,
+					split: { caption: 'Refunded to', value: r.refunded }
+				};
+		}
+	}
+
+	const s = $derived(r ? story(r) : null);
+	const head = $derived(r ? headline(r) : null);
+	const PER = { million_tokens: 'per million tokens', hour: 'per hour' } as const;
+</script>
+
+<svelte:head><title>Receipt {data.request} · Gannet</title></svelte:head>
+
+<h1>Receipt <code>{data.request}</code></h1>
+
+{#if data.history.state !== 'ok'}
+	<Incompatible what="receipt history" loaded={data.history} />
+{:else if r && s && head}
+	<p>
+		<span class="state {s.tone}" data-testid="status">{STATUS[r.status]}</span>
+		<span class="state warn">Simulated</span>
+	</p>
+	<div class="panel {s.tone === 'bad' ? 'alert' : ''}" data-testid="headline">
+		<p class="headline">{head.label}: <strong><Money amount={head.amount} /></strong></p>
+		<p>{s.note}</p>
+	</div>
+
+	{#if s.split}
+		<Scroll labelledby="split-caption">
+			<table data-testid="split">
+				<caption id="split-caption">{s.split.caption}</caption>
+				<tbody>
+					<tr><th scope="row">Monthly credit</th><td><Money amount={s.split.value.monthly} /></td></tr>
+					<tr><th scope="row">Wallet</th><td><Money amount={s.split.value.wallet} /></td></tr>
+				</tbody>
+				<tfoot>
+					<tr><th scope="row">Total</th><td><Money amount={s.split.value.total} /></td></tr>
+				</tfoot>
+			</table>
+		</Scroll>
+	{/if}
+
+	{#if r.status === 'settled'}
+		<h2 id="lines-heading">Charges</h2>
+		<Scroll labelledby="lines-heading">
+			<table data-testid="lines">
+				<thead>
+					<tr>
+						<th scope="col">Meter</th>
+						<th scope="col">Quantity</th>
+						<th scope="col">Unit price</th>
+						<th scope="col">Amount</th>
+					</tr>
+				</thead>
+				<tbody>
+					{#each r.lines as line (line.meter)}
+						<tr>
+							<th scope="row">{METER[line.meter]}</th>
+							<td>{count(line.quantity)}</td>
+							<td><Money amount={line.unit_price} /> {PER[line.per]}</td>
+							<td><Money amount={line.amount} /></td>
+						</tr>
+					{/each}
+				</tbody>
+			</table>
+		</Scroll>
+		<p><small>Each line is floored to whole picodollars by gannet-core. This page shows its amounts as sent.</small></p>
+	{/if}
+
+	<h2>Balance after this event</h2>
+	<dl class="facts" data-testid="balance">
+		<dt>Monthly credit</dt>
+		<dd><Money amount={r.balance.monthly} /></dd>
+		<dt>Wallet</dt>
+		<dd><Money amount={r.balance.wallet} /></dd>
+		<dt>Held</dt>
+		<dd><Money amount={r.balance.held} /></dd>
+		<dt>Spendable</dt>
+		<dd><Money amount={r.balance.spendable} /></dd>
+	</dl>
+
+	{#if history && history.length > 1}
+		<h2 id="history-heading">History</h2>
+		<Scroll labelledby="history-heading">
+			<table data-testid="history">
+				<thead>
+					<tr><th scope="col">Sequence</th><th scope="col">Event</th><th scope="col">Status</th><th scope="col">Amount</th></tr>
+				</thead>
+				<tbody>
+					{#each history as h (h.sequence)}
+						<tr>
+							<th scope="row">{h.sequence}</th>
+							<td><code>{h.event}</code></td>
+							<td>{STATUS[h.status]}</td>
+							<td>{headline(h).label}: <Money amount={headline(h).amount} /></td>
+						</tr>
+					{/each}
+				</tbody>
+			</table>
+		</Scroll>
+	{/if}
+
+	<h2>Details</h2>
+	<dl class="facts" data-testid="details">
+		<dt>Item</dt>
+		<dd>{#if modelName}{modelName} {/if}<code>{item(r.item)}</code></dd>
+		<dt>Price version</dt>
+		<dd><code>{r.price_version}</code></dd>
+		<dt>Recorded</dt>
+		<dd>{time(r.recorded_at_ms)}</dd>
+		<dt>Event</dt>
+		<dd><code>{r.event}</code> (sequence {r.sequence})</dd>
+		<dt>Account</dt>
+		<dd><code>{r.account}</code></dd>
+	</dl>
+{/if}
+
+<h2 id="read-heading">Read this history</h2>
+<p>This page is <code data-testid="receipt-href">{data.href}</code>. The simulated API serves the same history:</p>
+<Scroll labelledby="read-heading"><pre class="command"><code data-testid="read-command">{data.command}</code></pre></Scroll>
+
+<p><a href="/receipts">Find another receipt</a></p>
+
+<style>
+	.headline {
+		font-size: 1.25rem;
+		margin-top: 0;
+	}
+	.command {
+		background: var(--tint);
+		margin: 0;
+		padding: 0.75rem;
+	}
+</style>
