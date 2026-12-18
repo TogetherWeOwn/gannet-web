@@ -12,13 +12,14 @@
 	"scripts": {
 		"dev": "vite dev",
 		"build": "wrangler types --check && vite build",
+		"build:test": "wrangler types --check && GANNET_TEST_IDENTITY=1 vite build",
 		"preview": "vite preview --port 4173 --strictPort",
 		"prepare": "svelte-kit sync || echo ''",
 		"check": "wrangler types --check && svelte-kit sync && svelte-check --tsconfig ./tsconfig.json --fail-on-warnings",
-		"contract": "node scripts/check-contract.ts fixtures/v0 fixtures/compatible",
-		"test:contract": "node --test tests/*.test.ts",
+		"contract": "node scripts/contract.ts check",
+		"test:contract": "node --test --experimental-test-module-mocks tests/*.test.ts",
 		"test:e2e": "playwright test",
-		"test": "npm run contract && npm run test:contract && npm run build && npm run test:e2e"
+		"test": "npm run contract && npm run test:contract && npm run build && node scripts/test-routes.ts excluded && npm run build:test && node scripts/test-routes.ts included && npm run test:e2e"
 	},
 	"devDependencies": {
 		"@axe-core/playwright": "4.14.1",
@@ -32,5 +33,8 @@
 		"typescript": "6.0.3",
 		"vite": "8.4.1",
 		"wrangler": "4.171.0"
+	},
+	"dependencies": {
+		"@gannet/contract": "file:vendor/gannet-contract-1.1.2-rc.4.tgz"
 	}
 }

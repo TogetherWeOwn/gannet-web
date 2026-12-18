@@ -1,8 +1,18 @@
-import { redirect } from '@sveltejs/kit';
-import { receiptIds } from '#lib/server/fixtures.ts';
+import { error, redirect } from '@sveltejs/kit';
+import { isDotKey, receiptHref } from '#lib/receipts.ts';
+import { requestsOf } from '#lib/server/core.ts';
+import { readerOf, receipt } from '#lib/server/receipt.ts';
 
-export const load = ({ url }) => {
-	const id = url.searchParams.get('id')?.trim();
-	if (id) redirect(303, `/receipts/${encodeURIComponent(id)}`);
-	return { receiptIds };
+// A lookup names one request key, exactly as typed. "." and ".." render here, since no path can carry them; any
+// other key moves once to its own page. Nothing is trimmed, and two keys at once are refused, not guessed between.
+export const load = async (event) => {
+	const reader = readerOf(event.locals);
+	const requests = reader === null ? [] : requestsOf(reader);
+	const params = event.url.searchParams;
+	const keys = [...params.getAll('request'), ...params.getAll('id')];
+	if (keys.length === 0) return { requests, receipt: null };
+	if (keys.length > 1 || keys[0] === '') error(400, 'Look up exactly one request ID.');
+	const [request] = keys;
+	if (params.has('id') || !isDotKey(request)) redirect(303, receiptHref(request));
+	return { requests, receipt: await receipt(event, request) };
 };

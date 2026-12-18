@@ -1,3 +1,5 @@
-import { catalog } from '#lib/server/fixtures.ts';
+import pin from '../../contract/gannet-contract.pin.json' with { type: 'json' };
 
-export const load = () => ({ synthetic: catalog.synthetic, priceVersion: catalog.price_version });
+export const load = () => ({
+	contract: { version: pin.version, commit: pin.source.commit, reviewed: pin.reviewed, pullRequests: pin.source.pull_requests }
+});

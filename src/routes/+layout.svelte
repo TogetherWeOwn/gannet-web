@@ -1,5 +1,5 @@
 <script lang="ts">
-	import { page } from '$app/state';
+	import { navigating, page } from '$app/state';
 	import type { LayoutProps } from './$types';
 
 	let { data, children }: LayoutProps = $props();
@@ -7,7 +7,8 @@
 	const nav = [
 		{ href: '/', label: 'Pricing' },
 		{ href: '/start', label: 'First request' },
-		{ href: '/receipts', label: 'Receipts' }
+		{ href: '/receipts', label: 'Receipts' },
+		{ href: '/account', label: 'Account' }
 	];
 </script>
 
@@ -23,14 +24,17 @@
 			{/each}
 		</ul>
 	</nav>
-	{#if data.synthetic}
-		<p class="synthetic" data-testid="synthetic-banner">
-			<strong>Synthetic preview.</strong> Every price, limit, capacity state and receipt on this site comes from
-			hand-written fixtures (price version <code>{data.priceVersion}</code>). Nothing is on sale and no model is called.
-		</p>
-	{/if}
+	<p class="synthetic" data-testid="synthetic-banner">
+		<strong>Simulation.</strong> Prices, limits, quotes and receipts are gannet-core's examples from
+		<code>@gannet/contract {data.contract.version}</code> built at <code>{data.contract.commit.slice(0, 7)}</code>{#if !data.contract.reviewed}, an
+			<strong>unreviewed candidate</strong>{#if data.contract.pullRequests.length}{' '}(gannet-core PRs {data.contract.pullRequests.map((n) => `#${n}`).join(' and ')}){/if}{/if}.
+		Capacity and API replies are simulated. Nothing is on sale and no model is called.
+	</p>
 </header>
 <main id="main" tabindex="-1">
+	{#if navigating.to}
+		<p role="status" class="panel loading" data-testid="loading">Loading {navigating.to.url.pathname}…</p>
+	{/if}
 	{@render children()}
 </main>
 
@@ -210,6 +214,9 @@
 		max-width: 64rem;
 		margin: 0 auto;
 		padding: 0 1rem 3rem;
+	}
+	.loading {
+		background: var(--tint);
 	}
 	main:focus {
 		outline: none;

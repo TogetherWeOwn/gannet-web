@@ -1,26 +1,38 @@
 <script lang="ts">
+	import Receipt from '#lib/Receipt.svelte';
+	import { receiptHref } from '#lib/receipts.ts';
 	import type { PageProps } from './$types';
 
 	let { data }: PageProps = $props();
 </script>
 
-<svelte:head><title>Receipts · Gannet</title></svelte:head>
+<svelte:head>
+	{#if !data.receipt}<title>Receipts · Gannet</title>{/if}
+</svelte:head>
+
+{#if data.receipt}
+	<Receipt data={data.receipt} />
+{:else}
 
 <h1>Receipts</h1>
-<p>Every request gets a receipt under its request ID: final, pending while usage is reconciled, or denied with nothing charged.</p>
+<p>
+	Every request gets a receipt under its request ID: held while it runs, settled when it is charged, pending while usage
+	is reconciled, released or denied with nothing charged, and corrected when a charge is refunded.
+</p>
 
 <form method="GET" class="panel lookup">
-	<label for="id">Request ID</label>
-	<input id="id" name="id" required autocomplete="off" spellcheck="false" placeholder="req_…" />
+	<label for="request">Request ID</label>
+	<input id="request" name="request" required autocomplete="off" spellcheck="false" placeholder="req-…" />
 	<button type="submit">Find receipt</button>
 </form>
 
-<h2>Synthetic receipts</h2>
+<h2>Simulated receipts</h2>
 <ul>
-	{#each data.receiptIds as id (id)}
-		<li><a href="/receipts/{id}"><code>{id}</code></a></li>
+	{#each data.requests as request (request)}
+		<li><a href={receiptHref(request)}><code>{request}</code></a></li>
 	{/each}
 </ul>
+{/if}
 
 <style>
 	.lookup {

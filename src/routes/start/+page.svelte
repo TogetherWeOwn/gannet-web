@@ -1,18 +1,21 @@
 <script lang="ts">
+	import Money from '#lib/Money.svelte';
 	import Scroll from '#lib/Scroll.svelte';
-	import { CAPACITY, count, MODEL_STATUS, time } from '#lib/format.ts';
+	import Incompatible from '#lib/Incompatible.svelte';
+	import { usd } from '#lib/contract.ts';
+	import { receiptHref } from '#lib/receipts.ts';
+	import { count, factor, MODEL_STATUS, NOT_PUBLISHED, NOT_QUALIFIED, STATUS } from '#lib/format.ts';
 	import type { PageProps } from './$types';
 
 	let { data }: PageProps = $props();
-	const { catalog, plan, model, scenario } = $derived(data);
+	const { catalog, plan, quote, model, scenario, capacity } = $derived(data);
+	const plans = $derived(catalog.plans ?? []);
 
-	const simulateHeader = $derived(scenario === 'no-capacity' ? `\n  -H 'Gannet-Simulate: no-capacity' \\` : '');
-	const command = $derived(
-		`curl -sS ${data.origin}/sim/v1/chat/completions \\
-  -H 'Authorization: Bearer ${data.simKey}' \\
-  -H 'Content-Type: application/json' \\${simulateHeader}
-  -d '{"model":"${model.id}","messages":[{"role":"user","content":"Say hello"}]}'`
-	);
+	const SUPPLY = {
+		available: { label: 'Simulated: capacity available', tone: 'ok' },
+		none: { label: 'Simulated: no capacity', tone: 'bad' },
+		unverified: { label: `Simulated: ${NOT_QUALIFIED.toLowerCase()}`, tone: 'warn' }
+	} as const;
 
 	const scenarios = [
 		{ id: 'default', label: 'Normal' },
@@ -20,12 +23,12 @@
 		{ id: 'no-capacity', label: 'No capacity anywhere' },
 		{ id: 'failure', label: 'Capacity service failure' }
 	] as const;
-	const scenarioHref = (id: string) => `?plan=${plan.id}&model=${model.id}${id === 'default' ? '' : `&sim=${id}`}`;
+	const scenarioHref = (id: string) => `?plan=${plan.id}&seats=${encodeURIComponent(data.seatsText)}&model=${model.id}${id === 'default' ? '' : `&sim=${id}`}`;
 
 	let copied = $state('');
 	async function copy() {
 		try {
-			await navigator.clipboard.writeText(command);
+			await navigator.clipboard.writeText(data.command);
 			copied = 'Command copied.';
 		} catch {
 			copied = 'Copy failed. Select the command and copy it manually.';
@@ -36,16 +39,31 @@
 <svelte:head><title>First request · Gannet</title></svelte:head>
 
 <h1>Plan your first request</h1>
-<p>Choose a plan and a model to see the exact price, your limits and current capacity before you spend anything.</p>
+<p>
+	Choose a plan, seats and a model to see gannet-core's quote, your limits and current capacity before you spend
+	anything.
+</p>
 
 <form method="GET" class="panel choose">
 	<div>
 		<label for="plan">Plan</label>
 		<select id="plan" name="plan" value={plan.id}>
-			{#each catalog.plans as p (p.id)}
-				<option value={p.id}>{p.name} ({p.monthly_credit.display} credit)</option>
+			{#each plans as p (p.id)}
+				<option value={p.id}>{usd(p.seat_price)} seat ({usd(p.monthly_credit)} credit)</option>
 			{/each}
 		</select>
+	</div>
+	<div>
+		<label for="seats">Seats</label>
+		<input
+			id="seats"
+			name="seats"
+			value={data.seatsText}
+			inputmode="numeric"
+			autocomplete="off"
+			aria-describedby={quote === null ? 'seats-error' : undefined}
+			aria-invalid={quote === null ? 'true' : undefined}
+		/>
 	</div>
 	<div>
 		<label for="model">Model</label>
@@ -65,129 +83,148 @@
 		<dt>Model ID</dt>
 		<dd><code>{model.id}</code></dd>
 		<dt>New input</dt>
-		<dd>{model.per_million_tokens.input.display} per million tokens</dd>
+		<dd><Money amount={model.input} /> per million tokens</dd>
 		<dt>Output</dt>
-		<dd>{model.per_million_tokens.output.display} per million tokens</dd>
+		<dd><Money amount={model.output} /> per million tokens</dd>
 		<dt>Cache read</dt>
-		<dd>{model.per_million_tokens.cache_read.display} per million tokens</dd>
-		<dt>1,000 standard requests</dt>
-		<dd>{model.standard_workload.display} (4,000 input and 1,000 output tokens each)</dd>
+		<dd><Money amount={model.cached} /> per million tokens</dd>
 		<dt>Status</dt>
-		<dd>{MODEL_STATUS[model.status]}. {model.status_note}</dd>
+		<dd>{MODEL_STATUS[model.status]}</dd>
+		<dt>Context and capability</dt>
+		<dd>{NOT_PUBLISHED}</dd>
 	</dl>
 </section>
 
 <section aria-labelledby="limits-heading">
-	<h2 id="limits-heading">Your limits on the {plan.name}</h2>
-	<p>
-		<span class="state {plan.supply.state === 'qualified' ? 'ok' : 'warn'}"
-			>{plan.supply.state === 'qualified' ? 'On sale' : 'Not on sale'}</span
-		>
-		{plan.supply.note}
-	</p>
-	<dl class="facts" data-testid="limits">
-		<dt>Monthly credit</dt>
-		<dd>{plan.monthly_credit.display}</dd>
+	<h2 id="limits-heading">Quote for the {usd(plan.seat_price)} seat</h2>
+	<p><span class="state warn">{NOT_QUALIFIED}</span> Supply for this plan is not qualified, so it is not on sale.</p>
+	{#if quote === null}
+		<p role="alert" class="panel alert" id="seats-error" data-testid="seats-error">
+			Enter a whole number of seats from 1 to 9,007,199,254,740,991. Nothing was quoted.
+		</p>
+	{:else if quote.state !== 'ok'}
+		<Incompatible what="quote" loaded={quote} />
+	{:else}
+		{@const q = quote.value}
+		<dl class="facts" data-testid="limits">
+			<dt>Seats</dt>
+			<dd>{count(q.seats)}</dd>
+			<dt>Price per month</dt>
+			<dd><Money amount={q.price} /></dd>
+			<dt>Monthly credit</dt>
+			<dd><Money amount={q.monthly_credit} /></dd>
+			<dt>Calls per minute</dt>
+			<dd>{count(q.limits.calls_per_minute)} base</dd>
+			<dt>Tokens per minute</dt>
+			<dd>{count(q.limits.tokens_per_minute)} base</dd>
+			<dt>Live streams</dt>
+			<dd>{count(q.limits.streams)}</dd>
+			<dt>Running machines</dt>
+			<dd>{count(q.limits.computers)}</dd>
+			<dt>Saved slots</dt>
+			<dd>{count(q.limits.saved_slots)}</dd>
+			<dt>Machine starts</dt>
+			<dd>
+				{count(q.limits.starts.per_minute)} per minute, {count(q.limits.starts.per_hour)} per hour,
+				{count(q.limits.starts.per_day)} per day
+			</dd>
+		</dl>
+		<p><small>Quoted by gannet-core for price version <code>{q.price_version}</code>. This page computes none of it.</small></p>
+	{/if}
+	<h3 id="ceilings-heading">Ceilings for one seat with paid bursts</h3>
+	<dl class="facts" data-testid="ceilings">
 		<dt>Calls per minute</dt>
-		<dd>{count(plan.limits.calls_per_minute)} base, up to {count(plan.ceilings.calls_per_minute)} with paid bursts</dd>
+		<dd>{count(plan.ceilings.calls_per_minute)}</dd>
 		<dt>Tokens per minute</dt>
-		<dd>
-			{count(plan.limits.tokens_per_minute)} base, up to {count(plan.ceilings.tokens_per_minute)} with paid bursts
-		</dd>
-		<dt>Live streams</dt>
-		<dd>{count(plan.limits.streams)} (hard limit)</dd>
-		<dt>Running machines</dt>
-		<dd>{count(plan.limits.running_machines)} (hard limit)</dd>
+		<dd>{count(plan.ceilings.tokens_per_minute)}</dd>
 		<dt>Machine starts</dt>
 		<dd>
-			{count(plan.limits.starts.minute)} per minute, {count(plan.limits.starts.hour)} per hour,
-			{count(plan.limits.starts.day)} per day included
+			{count(plan.ceilings.starts.per_minute)} per minute, {count(plan.ceilings.starts.per_hour)} per hour,
+			{count(plan.ceilings.starts.per_day)} per day
 		</dd>
 	</dl>
 </section>
 
-<section aria-labelledby="burst-heading">
-	<h2 id="burst-heading">Paid bursts</h2>
-	<p data-testid="burst">
-		Paid bursts are <strong>{catalog.burst.default}</strong>. Above {count(plan.limits.calls_per_minute)} calls or
-		{count(plan.limits.tokens_per_minute)} tokens per minute, a request is refused with a retry time unless you turn
-		bursts on with {catalog.burst.requires.join(' and ').toLowerCase()}. <a href="/#bursts">See the burst price bands</a>.
-	</p>
-</section>
+{#if catalog.burst}
+	<section aria-labelledby="burst-heading">
+		<h2 id="burst-heading">Paid bursts</h2>
+		<p data-testid="burst">
+			Paid bursts are <strong>{catalog.burst.enabled_by_default ? 'on' : 'off'}</strong> by default. With them off, a
+			request above your base rate waits. With them on, it costs the model price times
+			{catalog.burst.bands.map((b) => factor(b.price_multiplier)).join(', ')} as your share of the base limit rises to
+			{catalog.burst.bands.map((b) => factor(b.ratio_up_to)).join(', ')}. <a href="/#bursts">See the bands</a>.
+		</p>
+	</section>
+{/if}
 
 <section aria-labelledby="capacity-heading">
 	<h2 id="capacity-heading">Capacity right now</h2>
 	<div data-testid="capacity">
-		{#await data.capacity}
-			<p role="status" aria-busy="true" class="panel">Checking capacity for {model.name}…</p>
-		{:then result}
-			{#if result.state === 'incompatible'}
-				<div role="alert" class="panel alert">
-					<p><strong>This page can't read the capacity response.</strong> It doesn't match the contract this site was built for, so we won't guess.</p>
-					<p><small>{result.detail}</small></p>
-				</div>
-			{:else}
-				{@const cap = result.value.models.find((c) => c.model_id === model.id)}
-				{#if cap}
-					<div role="status" class="panel">
-						<p>
-							<span class="state {cap.base === 'available' ? 'ok' : cap.base === 'none' ? 'bad' : 'warn'}"
-								>{CAPACITY[cap.base]}</span
-							>
-							{cap.note}
-							{#if cap.retry_at}Retry after {time(cap.retry_at)}.{/if}
-						</p>
-						<p>
-							Spare capacity for paid bursts: <strong>{cap.burst_spare ? 'yes' : 'no'}</strong>. Checked {time(
-								result.value.observed_at
-							)}.
-						</p>
-					</div>
-
-					<h2 id="command-heading">Run a request</h2>
-					<p>
-						This command calls the <strong>simulation</strong>, not a model. The key is a public placeholder, not a
-						secret.
-					</p>
-					<Scroll labelledby="command-heading"><pre class="command"><code data-testid="command">{command}</code></pre></Scroll>
-					<button type="button" onclick={copy}>Copy command</button>
-					<span role="status">{copied}</span>
-					<p data-testid="expect">
-						{#if cap.base === 'available'}
-							Expect a reply with a request ID and <code>gannet.receipt.url</code>. Open that URL or look the ID up on
-							<a href="/receipts">Receipts</a>.
-						{:else if cap.base === 'none'}
-							Expect a supply error with a retry time. Nothing is charged and we never switch you to another model.
-						{:else}
-							Expect a not-qualified error. No hold is taken and nothing is charged.
-						{/if}
-					</p>
-				{:else}
-					<p role="status" class="panel">No capacity record for this model. Treat it as unavailable.</p>
-				{/if}
-			{/if}
-		{:catch}
+		{#if capacity.state === 'failure'}
 			<div role="alert" class="panel alert">
-				<p><strong>The capacity check failed.</strong> The service didn't answer, so we can't say whether this model has room. Nothing was charged.</p>
+				<p>
+					<strong>The capacity check failed.</strong> The service didn't answer, so we can't say whether this model has
+					room. Nothing was charged.
+				</p>
 				<p><a href={scenarioHref(scenario)}>Try again</a></p>
 			</div>
-		{/await}
+		{:else}
+			{@const supply = SUPPLY[capacity.supply]}
+			<p role="status" class="panel">
+				<span class="state {supply.tone}">{supply.label}</span>
+				{#if capacity.supply === 'available'}
+					The simulation has room for {model.name}.
+				{:else if capacity.supply === 'none'}
+					No supply has room for {model.name}. We never switch you to another model.
+				{:else}
+					{model.name} has no qualified supply, so requests are refused before any hold.
+				{/if}
+			</p>
+
+			<h2 id="command-heading">Run a request</h2>
+			<p>This command calls the <strong>simulation</strong>, not a model. The key is a public placeholder, not a secret.</p>
+			<Scroll labelledby="command-heading"><pre class="command"><code data-testid="command">{data.command}</code></pre></Scroll>
+			<button type="button" onclick={copy}>Copy command</button>
+			<span role="status">{copied}</span>
+			<p data-testid="expect">
+				{#if capacity.supply === 'available'}
+					Expect a request ID, the amount and your balance, and <code>gannet.receipt.url</code>. Open that URL or look
+					the request up on <a href="/receipts">Receipts</a>.
+				{:else if capacity.supply === 'none'}
+					Expect a supply error. No hold is taken and nothing is charged.
+				{:else}
+					Expect a not-qualified error. No hold is taken and nothing is charged.
+				{/if}
+			</p>
+		{/if}
 	</div>
+</section>
+
+<section aria-labelledby="examples-heading">
+	<h2 id="examples-heading">Every receipt state</h2>
+	<p>Each command replays one of gannet-core's receipt examples. The reply carries the request, amount and balance.</p>
+	{#each data.examples as e (e.request)}
+		<h3 id="example-{e.request}">{STATUS[e.status]}: <a href={receiptHref(e.request)}><code>{e.request}</code></a></h3>
+		<Scroll labelledby="example-{e.request}"
+			><pre class="command"><code data-testid="example-{e.request}">{e.command}</code></pre></Scroll
+		>
+	{/each}
 </section>
 
 <section aria-labelledby="sim-heading">
 	<h2 id="sim-heading">Simulation states</h2>
-	<p>These links switch the synthetic fixtures behind this page.</p>
+	<p>These links switch the simulated capacity or quote behind this page.</p>
 	<ul>
 		{#each scenarios as s (s.id)}
 			<li>
 				<a href={scenarioHref(s.id)} aria-current={scenario === s.id ? 'true' : undefined}>{s.label}</a>
 			</li>
 		{/each}
+		<li><a href={scenarioHref('substitute-quote')}>Quote for another plan</a></li>
 	</ul>
 	<p>
-		The simulated API also accepts a <code>Gannet-Simulate</code> header with <code>pending</code>,
-		<code>denied</code>, <code>no-capacity</code> or <code>failure</code> for {catalog.models[0].name}.
+		The simulated API also accepts <code>Gannet-Simulate: no-capacity</code> or <code>failure</code> on any chat
+		request.
 	</p>
 </section>
 
@@ -211,5 +248,9 @@
 		background: var(--tint);
 		margin: 0;
 		padding: 0.75rem;
+	}
+	h3 {
+		font-size: 1rem;
+		margin: 1.25rem 0 0.5rem;
 	}
 </style>
