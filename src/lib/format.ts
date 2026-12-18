@@ -1,4 +1,5 @@
-import type { CapacityState, ModelStatus } from './contract.ts';
+// Labels and number formatting. Money is formatted by `usd` in contract.ts from Rust's strings, never here.
+import type { Item, MachineSize, Meter, ModelStatus, Receipt, Tier } from './contract.ts';
 
 export const count = (n: number): string => n.toLocaleString('en-US');
 
@@ -10,19 +11,46 @@ const utc = new Intl.DateTimeFormat('en-GB', {
 	hour: '2-digit',
 	minute: '2-digit'
 });
-export const time = (iso: string): string => `${utc.format(new Date(iso))} UTC`;
+export const time = (ms: number): string => `${utc.format(new Date(ms))} UTC`;
+
+// Rust tiers carry no ID or name, so a plan is known by its whole-dollar seat price.
+export const planId = (t: Tier): string => t.seat_price.split('.')[0];
 
 export const MODEL_STATUS: Record<ModelStatus, string> = {
 	pilot: 'Pilot',
 	pilot_after_version_check: 'Pilot after version check',
 	conditional: 'Conditional',
 	find_cheaper_supply: 'Price under review',
-	suitable_workloads_only: 'Suitable workloads only',
+	only_for_suitable_workloads: 'Suitable workloads only',
 	hold_general_offer: 'On hold'
 };
 
-export const CAPACITY: Record<CapacityState, string> = {
-	available: 'Capacity available',
-	none: 'No capacity',
-	unverified: 'Capacity not yet qualified'
+export const MACHINE_SIZE: Record<MachineSize, string> = {
+	small: 'Small',
+	default: 'Default',
+	large: 'Large',
+	extra_large: 'Extra large'
 };
+
+export const METER: Record<Meter, string> = {
+	input_tokens: 'New input tokens',
+	output_tokens: 'Output tokens',
+	cached_tokens: 'Cached input tokens',
+	machine_seconds: 'Machine seconds'
+};
+
+export const STATUS: Record<Receipt['status'], string> = {
+	held: 'Held',
+	pending: 'Pending',
+	settled: 'Settled',
+	released: 'Released',
+	denied: 'Denied',
+	corrected: 'Corrected'
+};
+
+export const item = (i: Item): string => (i.kind === 'model' ? i.model : `${MACHINE_SIZE[i.size]} machine`);
+
+// Published by neither gannet-core nor the approval, so the site says so instead of filling them in.
+export const NOT_PUBLISHED = 'Not published';
+export const NOT_QUALIFIED = 'Not qualified';
+export const PENDING_FROM_CORE = 'Pending from gannet-core';

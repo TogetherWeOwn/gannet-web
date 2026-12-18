@@ -1,3 +1,3 @@
-import { catalog } from '#lib/server/fixtures.ts';
+import { catalog } from '#lib/server/core.ts';
 
 export const load = () => ({ catalog });

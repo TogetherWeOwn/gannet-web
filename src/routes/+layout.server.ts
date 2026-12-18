@@ -1,3 +1,3 @@
-import { catalog } from '#lib/server/fixtures.ts';
+import { catalog, source } from '#lib/server/core.ts';
 
-export const load = () => ({ synthetic: catalog.synthetic, priceVersion: catalog.price_version });
+export const load = () => ({ priceVersion: catalog.price_version, source });

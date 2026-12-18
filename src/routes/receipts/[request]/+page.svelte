@@ -1,108 +1,149 @@
 <script lang="ts">
+	import Money from '#lib/Money.svelte';
 	import Scroll from '#lib/Scroll.svelte';
-	import { count, time } from '#lib/format.ts';
+	import { headline, usd, type Receipt, type Split } from '#lib/contract.ts';
+	import { count, item, METER, STATUS, time } from '#lib/format.ts';
 	import type { PageProps } from './$types';
 
 	let { data }: PageProps = $props();
 	const r = $derived(data.receipt);
-	const STATUS = { final: 'Final', pending: 'Pending', denied: 'Denied' } as const;
-	const SOURCE = { monthly: 'Monthly credit', wallet: 'Wallet' } as const;
+
+	type Story = { tone: 'ok' | 'warn' | 'bad'; note: string; split?: { caption: string; value: Split } };
+
+	// Exhaustive over the contract's statuses: a new status fails the type check until it has a story.
+	function story(r: Receipt): Story {
+		switch (r.status) {
+			case 'held':
+				return { tone: 'warn', note: 'Held while the request runs. Nothing is charged yet.', split: { caption: 'Held from', value: r.held } };
+			case 'pending':
+				return {
+					tone: 'warn',
+					note: 'Held, not charged. Usage is not known yet, so the hold stays until it is reconciled.',
+					split: { caption: 'Held from', value: r.disputed }
+				};
+			case 'settled':
+				return { tone: 'ok', note: `Charged. ${usd(r.released.total)} of the hold was released.`, split: { caption: 'Paid from', value: r.charged } };
+			case 'released':
+				return {
+					tone: 'ok',
+					note: `Nothing was charged. ${r.reason === 'not_dispatched' ? 'The work was never started.' : 'Reconciliation found nothing to charge.'} The hold was released.`,
+					split: { caption: 'Released to', value: r.released }
+				};
+			case 'denied':
+				return {
+					tone: 'bad',
+					note: `Nothing was charged. This request needed ${usd(r.required)} and ${usd(r.spendable)} was spendable. Add wallet credit or wait for the monthly reset.`
+				};
+			case 'corrected':
+				return {
+					tone: 'ok',
+					note: `Refunded for a billing error in event ${r.corrects.event} (sequence ${r.corrects.sequence}).`,
+					split: { caption: 'Refunded to', value: r.refunded }
+				};
+		}
+	}
+
+	const s = $derived(r ? story(r) : null);
+	const head = $derived(r ? headline(r) : null);
+	const PER = { million_tokens: 'per million tokens', hour: 'per hour' } as const;
 </script>
 
-<svelte:head><title>Receipt {data.id} · Gannet</title></svelte:head>
+<svelte:head><title>Receipt {data.request} · Gannet</title></svelte:head>
 
-<h1>Receipt <code>{data.id}</code></h1>
+<h1>Receipt <code>{data.request}</code></h1>
 
 {#if data.incompatible}
 	<div role="alert" class="panel alert" data-testid="incompatible">
 		<p>
-			<strong>This receipt can't be shown.</strong> The response doesn't match the receipt contract this site was built
-			for, so we won't show a partial or guessed amount.
+			<strong>This receipt can't be shown.</strong> It doesn't match the receipt contract this site reads, so we won't
+			show a partial or guessed amount.
 		</p>
 		<p><small>{data.incompatible}</small></p>
 	</div>
-{:else if r}
+{:else if r && s && head}
 	<p>
-		<span class="state {r.status === 'final' ? 'ok' : r.status === 'pending' ? 'warn' : 'bad'}" data-testid="status"
-			>{STATUS[r.status]}</span
-		>
-		{#if r.synthetic}<span class="state warn">Synthetic</span>{/if}
+		<span class="state {s.tone}" data-testid="status">{STATUS[r.status]}</span>
+		<span class="state warn">Simulated</span>
 	</p>
+	<div class="panel {s.tone === 'bad' ? 'alert' : ''}" data-testid="headline">
+		<p class="headline">{head.label}: <strong><Money amount={head.amount} /></strong></p>
+		<p>{s.note}</p>
+	</div>
 
-	{#if r.status === 'final'}
-		<p class="total" data-testid="total">Total charged: <strong>{r.total.display}</strong></p>
-	{:else if r.status === 'pending'}
-		<div class="panel" data-testid="pending">
-			<p><strong>{r.pending_amount.display} is held, not charged.</strong> {r.reason}</p>
-			<p>{r.remedy}</p>
-		</div>
-	{:else}
-		<div class="panel alert" data-testid="denied">
-			<p><strong>Nothing was charged ({r.charged.display}).</strong> {r.reason}</p>
-			<p>Retry after {time(r.retry_at)}. {r.remedy}</p>
-		</div>
-	{/if}
-
-	<h2>Details</h2>
-	<dl class="facts">
-		<dt>Model</dt>
-		<dd>{data.modelName} <code>{r.model_id}</code></dd>
-		<dt>Plan</dt>
-		<dd>{data.planName}</dd>
-		<dt>Price version</dt>
-		<dd><code>{r.price_version}</code></dd>
-		<dt>Time</dt>
-		<dd>{time(r.created_at)}</dd>
-		<dt>Account</dt>
-		<dd><code>{r.account_id}</code></dd>
-	</dl>
-
-	{#if r.status === 'final'}
-		<h2>Usage</h2>
-		<dl class="facts">
-			<dt>New input tokens</dt>
-			<dd>{count(r.usage.input_tokens)}</dd>
-			<dt>Cached input tokens</dt>
-			<dd>{count(r.usage.cached_input_tokens)}</dd>
-			<dt>Output tokens</dt>
-			<dd>{count(r.usage.output_tokens)}</dd>
-			<dt>Burst band</dt>
-			<dd>{r.burst_band}</dd>
-		</dl>
-		<Scroll labelledby="lines-caption">
-			<table>
-				<caption id="lines-caption">Charges</caption>
-				<thead>
-					<tr><th scope="col">Item</th><th scope="col">Amount</th></tr>
-				</thead>
+	{#if s.split}
+		<Scroll labelledby="split-caption">
+			<table data-testid="split">
+				<caption id="split-caption">{s.split.caption}</caption>
 				<tbody>
-					{#each r.lines as line (line.label)}
-						<tr><td>{line.label}</td><td>{line.amount.display}</td></tr>
-					{/each}
+					<tr><th scope="row">Monthly credit</th><td><Money amount={s.split.value.monthly} /></td></tr>
+					<tr><th scope="row">Wallet</th><td><Money amount={s.split.value.wallet} /></td></tr>
 				</tbody>
 				<tfoot>
-					<tr><th scope="row">Total</th><td>{r.total.display}</td></tr>
-					{#each r.funded_by as f (f.source)}
-						<tr><td>Paid from {SOURCE[f.source].toLowerCase()}</td><td>{f.amount.display}</td></tr>
-					{/each}
+					<tr><th scope="row">Total</th><td><Money amount={s.split.value.total} /></td></tr>
 				</tfoot>
 			</table>
 		</Scroll>
 	{/if}
 
-	<h2>Balance after this request</h2>
+	{#if r.status === 'settled'}
+		<h2 id="lines-heading">Charges</h2>
+		<Scroll labelledby="lines-heading">
+			<table data-testid="lines">
+				<thead>
+					<tr>
+						<th scope="col">Meter</th>
+						<th scope="col">Quantity</th>
+						<th scope="col">Unit price</th>
+						<th scope="col">Amount</th>
+					</tr>
+				</thead>
+				<tbody>
+					{#each r.lines as line (line.meter)}
+						<tr>
+							<th scope="row">{METER[line.meter]}</th>
+							<td>{count(line.quantity)}</td>
+							<td><Money amount={line.unit_price} /> {PER[line.per]}</td>
+							<td><Money amount={line.amount} /></td>
+						</tr>
+					{/each}
+				</tbody>
+			</table>
+		</Scroll>
+		<p><small>Each line is floored to whole picodollars by gannet-core. This page shows its amounts as sent.</small></p>
+	{/if}
+
+	<h2>Balance after this event</h2>
 	<dl class="facts" data-testid="balance">
-		<dt>{SOURCE.monthly}</dt>
-		<dd>{r.balance_after.monthly.display}</dd>
-		<dt>{SOURCE.wallet}</dt>
-		<dd>{r.balance_after.wallet.display}</dd>
+		<dt>Monthly credit</dt>
+		<dd><Money amount={r.balance.monthly} /></dd>
+		<dt>Wallet</dt>
+		<dd><Money amount={r.balance.wallet} /></dd>
+		<dt>Held</dt>
+		<dd><Money amount={r.balance.held} /></dd>
+		<dt>Spendable</dt>
+		<dd><Money amount={r.balance.spendable} /></dd>
+	</dl>
+
+	<h2>Details</h2>
+	<dl class="facts" data-testid="details">
+		<dt>Item</dt>
+		<dd>{#if data.modelName}{data.modelName} {/if}<code>{item(r.item)}</code></dd>
+		<dt>Price version</dt>
+		<dd><code>{r.price_version}</code></dd>
+		<dt>Recorded</dt>
+		<dd>{time(r.recorded_at_ms)}</dd>
+		<dt>Event</dt>
+		<dd><code>{r.event}</code> (sequence {r.sequence})</dd>
+		<dt>Account</dt>
+		<dd><code>{r.account}</code></dd>
 	</dl>
 {/if}
 
 <p><a href="/receipts">Find another receipt</a></p>
 
 <style>
-	.total {
+	.headline {
 		font-size: 1.25rem;
+		margin-top: 0;
 	}
 </style>

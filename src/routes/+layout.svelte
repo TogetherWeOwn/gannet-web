@@ -1,5 +1,5 @@
 <script lang="ts">
-	import { page } from '$app/state';
+	import { navigating, page } from '$app/state';
 	import type { LayoutProps } from './$types';
 
 	let { data, children }: LayoutProps = $props();
@@ -23,14 +23,16 @@
 			{/each}
 		</ul>
 	</nav>
-	{#if data.synthetic}
-		<p class="synthetic" data-testid="synthetic-banner">
-			<strong>Synthetic preview.</strong> Every price, limit, capacity state and receipt on this site comes from
-			hand-written fixtures (price version <code>{data.priceVersion}</code>). Nothing is on sale and no model is called.
-		</p>
-	{/if}
+	<p class="synthetic" data-testid="synthetic-banner">
+		<strong>Simulation.</strong> Prices, limits and receipts are gannet-core's contract examples from
+		<code>{data.source.repository}@{data.source.commit.slice(0, 7)}</code>, price version <code>{data.priceVersion}</code>.
+		Capacity and API replies are simulated. Nothing is on sale and no model is called.
+	</p>
 </header>
 <main id="main" tabindex="-1">
+	{#if navigating.to}
+		<p role="status" class="panel loading" data-testid="loading">Loading {navigating.to.url.pathname}…</p>
+	{/if}
 	{@render children()}
 </main>
 
@@ -210,6 +212,9 @@
 		max-width: 64rem;
 		margin: 0 auto;
 		padding: 0 1rem 3rem;
+	}
+	.loading {
+		background: var(--tint);
 	}
 	main:focus {
 		outline: none;
