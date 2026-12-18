@@ -72,7 +72,7 @@ async function call(env: Binding, access: Access, input?: Command) {
 	}
 	if (!service && keys === undefined && typeof __GANNET_TEST_IDENTITY__ === 'boolean' && __GANNET_TEST_IDENTITY__ && access.account.core === 'acct_fixture') {
 		const { computerFixture } = await import('./test/computers.ts');
-		return { response: computerFixture(access.account.id, input), fixture: true };
+		return { response: computerFixture(JSON.stringify([access.account.id, access.user.id]), input), fixture: true };
 	}
 	return null;
 }

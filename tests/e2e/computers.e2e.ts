@@ -12,6 +12,7 @@ test('T2 and T9 browser replies show the shared wallet, then preserve a missing 
 	await expect(page.getByText('No isolated computer service', { exact: false })).toBeVisible();
 	await page.getByLabel('Switch account').selectOption(teams.first);
 	await page.getByRole('button', { name: 'Switch' }).click();
+	await expect(page.getByTestId('account-context')).toContainText(teams.first);
 	await expect(page).toHaveURL(/\/account$/);
 	await page.getByRole('link', { name: 'Computers' }).click();
 	await expect(page.getByText(/Browser test fixture/)).toBeVisible();

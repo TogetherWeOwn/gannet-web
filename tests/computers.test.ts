@@ -80,3 +80,19 @@ test('only allow listed controls, preserving the approved fee text as a ceiling'
 	fields.set('op', 'reconcile');
 	assert.throws(() => command(fields));
 });
+
+test('the paired Core lost-stop history reconciles once at the supplier timestamp', async () => {
+	const { readFileSync } = await import('node:fs');
+	const receipts = JSON.parse(readFileSync(new URL('./support/lost-stop.json', import.meta.url), 'utf8'));
+	for (const pending of [true, false]) {
+		const fixture = fixtureView('a', pending);
+		const history = receipts.slice(0, pending ? 2 : 3);
+		const reply = {
+			...fixture, account: 'acct_lost', as_of: pending ? 15 : 80, balance: history.at(-1).balance, active: pending ? 1 : 0,
+			runs: [{ ...fixture.runs[0], state: pending ? 'pending' : 'kept', start: 4, stop: pending ? null : 40, expires: 3604, receipts: history }]
+		};
+		const result = await computerView(JSON.stringify(reply), 'acct_lost');
+		assert.equal(result.balance.spendable, pending ? '20.900000000000' : '20.999000000000');
+		assert.equal(result.runs[0].receipts.at(-1)?.amount, pending ? '0.100000000000' : '0.001000000000');
+	}
+});
