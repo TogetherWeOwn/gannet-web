@@ -1,6 +1,5 @@
 import { openapi } from '@gannet/contract';
 import { seatsFrom, type Amount, type TierId } from '../contract.ts';
-import { seatsFrom, type Amount, type TierId } from '../contract.ts';
 import { invoiceKind, invoiceState, type Action, type Purchase } from '../billing.ts';
 import { catalog } from './core.ts';
 
