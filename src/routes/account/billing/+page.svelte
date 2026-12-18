@@ -76,7 +76,7 @@
 	{#if b.review}
 		<div role="alert" class="panel alert">
 			<h2>Billing is under review</h2>
-			<p>Keep the invoice reference for billing support. Wait for reconciliation before you make another purchase.</p>
+			<p>New spending is paused. Keep the invoice reference for billing support while the payment is reconciled.</p>
 		</div>
 	{:else if result && 'retry' in result && isCheckout(result.retry)}
 		{@const retry = result.retry}
@@ -115,12 +115,12 @@
 
 	<div class="summary" data-testid="billing">
 		<section class="panel">
-			<h2>Available credit</h2>
+			<h2>{b.review ? 'Credit under review' : 'Account credit'}</h2>
 			<dl class="facts">
 				<dt>Monthly</dt><dd><Money amount={b.monthly} /></dd>
 				<dt>Wallet</dt><dd><Money amount={b.wallet} /></dd>
 				<dt>Held</dt><dd><Money amount={b.held} /></dd>
-				<dt>Credit owed</dt><dd><Money amount={b.liability} /></dd>
+				<dt>Total credit owed</dt><dd><Money amount={b.liability} /></dd>
 				<dt>Invoice credit</dt><dd><Money amount={b.invoice_credit} /></dd>
 			</dl>
 		</section>
@@ -136,7 +136,7 @@
 				{/if}
 			</dl>
 			{#if b.downgrade}<p>Next plan {price(b.downgrade)} per seat.</p>{/if}
-			{#if b.cancel_at_end || !b.tier}<p>Wallet credit stays available at single Starter limits.</p>{/if}
+			{#if !b.review && (b.cancel_at_end || !b.tier)}<p>Wallet credit stays available at single Starter limits.</p>{/if}
 		</section>
 	</div>
 

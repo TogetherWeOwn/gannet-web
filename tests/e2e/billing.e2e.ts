@@ -60,14 +60,54 @@ test('wallet quotes stay separate from paid invoices, suspended reloads and canc
 	}
 	await page.goto(path + 'declines');
 	await expect(page.getByTestId('reload').locator('dd')).toHaveText(['Suspended', '$200.00', '$400.00', '$0.00', '3']);
-	await page.goto(path + 'cancelled');
+	await page.goto(path + 'usd20-end');
 	await expect(page.getByTestId('billing')).toContainText('single Starter limits');
 	await expect(page.getByTestId('billing').locator('data').nth(1)).toHaveText('$203.00');
 	await page.goto(path + 'review');
 	await expect(page.getByRole('alert')).toContainText('under review');
+	await expect(page.getByRole('alert')).toContainText('New spending is paused');
+	await expect(page.getByTestId('billing')).not.toContainText('stays available');
+	await expect(page.getByRole('heading', { name: 'Credit under review' })).toBeVisible();
 	await expect(page.getByRole('row').filter({ hasText: 'partial' }).locator('data').last()).toHaveText('$50.00');
 	await expect(page.getByRole('button', { name: 'Preview top-up' })).toHaveCount(0);
 	await page.goto(path + 'unknown');
 	await expect(page.getByRole('alert')).toContainText('unavailable');
 	await expect(page.getByTestId('billing').locator('data')).toHaveCount(0);
+});
+
+test('one half-term grant per plan, followed by cancellation and replay', async ({ page }) => {
+	await owner(page);
+	for (const [tier, monthly, half] of [
+		['20', '$30.00', '$10.00'], ['100', '$157.50', '$52.50'], ['250', '$402.00', '$134.00'],
+		['500', '$817.50', '$272.50'], ['1000', '$1,665.00', '$555.00'], ['2000', '$3,375.00', '$1,125.00']
+	]) {
+		await page.goto(path + 'usd' + tier + '-seat');
+		const balance = page.getByTestId('billing').locator('data');
+		await expect(balance.first()).toHaveText(monthly);
+		await expect(balance.nth(1)).toHaveText('$204.00');
+		const failed = page.getByRole('row').filter({ hasText: 'add0' });
+		await expect(failed).toContainText('Payment failed');
+		await expect(failed.locator('data').nth(1)).toHaveText('$0.00');
+		const paid = page.getByRole('row').filter({ hasText: 'add1' });
+		await expect(paid).toHaveCount(1);
+		await expect(paid.locator('data').nth(1)).toHaveText(half);
+		await page.goto(path + 'usd' + tier + '-end');
+		await expect(balance.first()).toHaveText('$0.00');
+		await expect(balance.nth(1)).toHaveText('$203.00');
+		await expect(balance.nth(3)).toHaveText('$203.00');
+		await expect(paid).toHaveCount(1);
+		await expect(page.getByTestId('billing')).toContainText('single Starter limits');
+	}
+});
+
+test('settlement and refund show separate cash and credit amounts', async ({ page }) => {
+	await owner(page);
+	await page.goto(path + 'settlement');
+	const payment = page.getByRole('row').filter({ hasText: 'buy' });
+	await expect(payment).toContainText('Settlement pending');
+	await expect(payment.locator('data')).toHaveText(['$200.00', '$204.00', '$0.00']);
+	await page.goto(path + 'refunded');
+	await expect(payment).toContainText('Refunded');
+	await expect(payment.locator('data')).toHaveText(['$200.00', '$204.00', '$200.00']);
+	await expect(page.getByTestId('billing').locator('data').nth(1)).toHaveText('$0.00');
 });

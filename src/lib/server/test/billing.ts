@@ -1,5 +1,5 @@
 import type { Action } from '../../billing.ts';
-import { catalog } from '../core.ts';
+import replay from '../../../../tests/support/tier-replays.json' with { type: 'json' };
 import upgrade from '../../../../tests/support/billing.json' with { type: 'json' };
 
 // Fictional owner snapshots for the test build. No processor, service binding or balance writer.
@@ -10,19 +10,38 @@ export function example(world: string, account: string, name: string, action: Ac
 	const refuse = () => new Response(null, { status: 409 });
 	if (account !== upgrade.account) return refuse();
 	const view = { ...upgrade, quote: null };
-	const plan = catalog.plans?.find((p) => p.id === name);
+	const plan = replay.find(p => p.tier === name);
 	if (action.op === 'view' && plan) {
 		return Response.json({
-			...view, tier: plan.id, monthly: plan.monthly_credit, wallet: zero, liability: plan.monthly_credit,
-			invoices: [{ ...upgrade.invoices[0], due: plan.seat_price, grant: plan.monthly_credit }]
+			...view, tier: plan.tier, monthly: plan.initial, wallet: zero, liability: plan.initial,
+			invoices: [{ ...upgrade.invoices[0], due: plan.price, grant: plan.initial }]
 		});
 	}
-	if (action.op === 'view' && name === 'cancelled') {
+	const row = replay.find(p => name === p.tier + '-seat' || name === p.tier + '-end');
+	if (action.op === 'view' && row) {
+		const ended = name.endsWith('-end');
+		const paid = upgrade.invoices[0];
 		return Response.json({
-			...view, tier: null, renew_at_ms: null, monthly: zero, wallet: '203.000000000000', liability: '203.000000000000',
-			invoices: [...view.invoices, {
-				key: 'pack', kind: 'topup', state: 'paid', due: '200.000000000000',
-				grant: '204.000000000000', refund: zero, settled: true
+			...view, tier: ended ? null : row.tier, renew_at_ms: ended ? null : view.renew_at_ms,
+			monthly: ended ? zero : row.monthly, wallet: ended ? row.carry : row.wallet,
+			liability: ended ? row.carry : row.liability, seats: ended ? 1 : 2, members: 2,
+			stock: { revision: ended ? 16 : 10, units: ended ? 0 : 2 },
+			invoices: [
+				{ ...paid, due: row.price, grant: row.initial },
+				{ ...paid, key: 'pack', kind: 'topup', due: '200.000000000000', grant: row.wallet },
+				{ ...paid, key: 'add0', kind: 'add_seats', state: 'failed', due: row.seatDue, grant: zero, settled: false },
+				{ ...paid, key: 'add1', kind: 'add_seats', due: row.seatDue, grant: row.seatGrant }
+			]
+		});
+	}
+	if (action.op === 'view' && (name === 'settlement' || name === 'refunded')) {
+		const pending = name === 'settlement';
+		return Response.json({
+			...view, tier: null, renew_at_ms: null, monthly: pending ? '20.000000000000' : zero,
+			wallet: pending ? '204.000000000000' : zero, liability: pending ? '224.000000000000' : zero,
+			invoices: [{
+				key: 'buy', kind: 'topup', state: pending ? 'paid' : 'refunded', due: '200.000000000000',
+				grant: '204.000000000000', refund: pending ? zero : '200.000000000000', settled: !pending
 			}]
 		});
 	}
