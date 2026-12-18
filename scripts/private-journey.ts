@@ -7,6 +7,7 @@ import { createClient } from '@gannet/contract';
 import { resolve } from 'node:path';
 import { headline, type Receipt } from '../src/lib/contract.ts';
 import { chat, runtime } from './private-runtime.ts';
+import { receiptJourney } from './receipt-journey.ts';
 import { interruptions } from './journey-cases.ts';
 
 const { previous } = await import(resolve('.svelte-kit/previous.mjs'));
@@ -278,29 +279,39 @@ async function teams(page: Page, personal: string) {
 
 try {
 	browser = await chromium.launch();
-	const page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
-	page.setDefaultTimeout(7500);
-	const personal = await firstVisit(page);
-	await teams(page, personal);
-	await page.close();
-	const mobile = await browser.newPage({ viewport: { width: 375, height: 812 }, isMobile: true, hasTouch: true });
-	mobile.setDefaultTimeout(7500);
-	await firstVisit(mobile, true);
-	await mobile.close();
-	const dev = await browser.newPage({ viewport: { width: 390, height: 844 } });
-	dev.setDefaultTimeout(7500);
-	await signIn(dev, 'dev');
-	const token = await issue(dev);
-	await interruptions({
-		base, token, chat, check, provider, account: 'interruptions',
-		system: (op, body) => system('interruptions', op, body),
-		inspect: (request, statuses) => inspect(dev, 'interruptions', token, request, statuses)
-	});
+	if (process.argv[3] === '--receipts') {
+		const page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
+		const other = await browser.newPage({ viewport: { width: 375, height: 812 } });
+		await signIn(page, 'dev');
+		const token = await issue(page);
+		await signIn(other, 'cy');
+		const otherToken = await issue(other);
+		await receiptJourney({ rt, page, other, token, otherToken, run, check, screenshot });
+	} else {
+		const page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
+		page.setDefaultTimeout(7500);
+		const personal = await firstVisit(page);
+		await teams(page, personal);
+		await page.close();
+		const mobile = await browser.newPage({ viewport: { width: 375, height: 812 }, isMobile: true, hasTouch: true });
+		mobile.setDefaultTimeout(7500);
+		await firstVisit(mobile, true);
+		await mobile.close();
+		const dev = await browser.newPage({ viewport: { width: 390, height: 844 } });
+		dev.setDefaultTimeout(7500);
+		await signIn(dev, 'dev');
+		const token = await issue(dev);
+		await interruptions({
+			base, token, chat, check, provider, account: 'interruptions',
+			system: (op, body) => system('interruptions', op, body),
+			inspect: (request, statuses) => inspect(dev, 'interruptions', token, request, statuses)
+		});
+	}
 	console.log(count + ' checks passed');
 } catch (cause) {
 	const e = cause instanceof Error ? cause : Error('Unexpected failure');
 	// Never log credentials, request headers, page HTML or Playwright traces.
-	const message = [e.message, e.stack?.split('\n').filter((s) => s.includes('private-journey.ts') || s.includes('journey-cases.ts'))].join('\n');
+	const message = [e.message, e.stack?.split('\n').filter((s) => s.includes('private-journey.ts') || s.includes('receipt-journey.ts') || s.includes('journey-cases.ts'))].join('\n');
 	console.error(secrets.reduce((s, value) => s.replaceAll(value, '[redacted]'), message).replace(/gnt\.[^\s]+/g, '[redacted]').slice(0, 900));
 	process.exitCode = 1;
 } finally {
