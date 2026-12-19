@@ -100,7 +100,8 @@ test('malformed, incomplete and foreign replies hide balances, invoice IDs and c
 	for (const damage of [
 		{ account: 'another' }, { contract: 'v0' }, { price_version: 'stale' }, { seats: Number.MAX_SAFE_INTEGER + 1 },
 		{ wallet: '9223372.036854775808' }, { held: 0 }, { reload: null }, { invoices: [...view.invoices, ...view.invoices] },
-		{ invoices: [{ ...view.invoices[0], state: 'unknown' }] }
+		{ invoices: [{ ...view.invoices[0], state: 'unknown' }] }, { invoices: [{ ...view.invoices[0], disputed: null }] },
+		{ invoices: [{ ...view.invoices[0], disputed: '-1.000000000000' }] }
 	]) {
 		const result = await load(page(async () => Response.json({ ...view, ...damage })));
 		assert.deepEqual(result, { state: 'unavailable' });
@@ -109,6 +110,15 @@ test('malformed, incomplete and foreign replies hide balances, invoice IDs and c
 	assert.deepEqual(reply, { state: 'unavailable' });
 	const safe = readBilling({ ...view, internal: testKey }, account.core, { op: 'view' });
 	assert.equal(JSON.stringify(safe).includes(testKey), false);
+});
+
+test('the amount under review is read exactly, and an earlier gateway that sends none still works', async () => {
+	const [paid] = view.invoices;
+	for (const [sent, shown] of [[{}, null], [{ disputed: '200.000000000000' }, '200.000000000000']] as const) {
+		const result = await load(page(async () => Response.json({ ...view, review: true, invoices: [{ ...paid, ...sent }] })));
+		assert.ok(result.state === 'owner');
+		assert.equal(result.billing.invoices[0].disputed, shown);
+	}
 });
 
 test('a confirmation missing any quoted amount is refused before it is sent', async () => {

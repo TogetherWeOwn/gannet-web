@@ -84,10 +84,21 @@ test('wallet quotes stay separate from paid invoices, suspended reloads and canc
 	await page.goto(path + 'review');
 	await expect(page.getByRole('alert')).toContainText('under review');
 	await expect(page.getByRole('alert')).toContainText('New spending is paused');
+	await expect(page.getByTestId('review').locator('dd')).toHaveText(['$50.00', '$0.00']);
 	await expect(page.getByTestId('billing')).not.toContainText('stays available');
 	await expect(page.getByRole('heading', { name: 'Credit under review' })).toBeVisible();
 	await expect(page.getByRole('row').filter({ hasText: 'partial' }).locator('data').last()).toHaveText('$50.00');
 	await expect(page.getByRole('button', { name: 'Preview top-up' })).toHaveCount(0);
+	// The invoice stays paid and its credit stays on the account, so only the review says that nothing is spendable.
+	await page.goto(path + 'canceled');
+	await expect(page.getByTestId('review').locator('code')).toHaveText('returned');
+	await expect(page.getByTestId('review').locator('dd')).toHaveText(['$200.00', '$0.00']);
+	await expect(page.getByRole('alert')).toContainText('Send billing support the invoice reference');
+	await expect(page.getByRole('row').filter({ hasText: 'returned' })).toContainText('Paid · Under review');
+	await expect(page.getByTestId('billing').locator('data').nth(1)).toHaveText('$204.00');
+	const axe = await new AxeBuilder({ page }).withTags(['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa', 'wcag22aa']).analyze();
+	expect(axe.violations).toEqual([]);
+	expect(await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth)).toBeLessThanOrEqual(0);
 	await page.goto(path + 'unknown');
 	await expect(page.getByRole('alert')).toContainText('unavailable');
 	await expect(page.getByTestId('billing').locator('data')).toHaveCount(0);

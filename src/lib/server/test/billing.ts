@@ -51,7 +51,16 @@ export function example(world: string, account: string, name: string, action: Ac
 			...view, monthly: zero, wallet: '4.000000000000', liability: '4.000000000000', review: true,
 			invoices: [{
 				key: 'partial', kind: 'topup', state: 'review', due: '200.000000000000',
-				grant: '204.000000000000', refund: '50.000000000000', settled: false
+				grant: '204.000000000000', refund: '50.000000000000', settled: false, disputed: '50.000000000000'
+			}]
+		});
+	}
+	if (action.op === 'view' && name === 'canceled') {
+		return Response.json({
+			...view, tier: null, renew_at_ms: null, monthly: zero, wallet: '204.000000000000', liability: '204.000000000000', review: true,
+			invoices: [{
+				key: 'returned', kind: 'topup', state: 'paid', due: '200.000000000000',
+				grant: '204.000000000000', refund: zero, settled: true, disputed: '200.000000000000'
 			}]
 		});
 	}
