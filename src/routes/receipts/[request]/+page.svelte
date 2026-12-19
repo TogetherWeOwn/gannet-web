@@ -5,4 +5,4 @@
 	let { data }: PageProps = $props();
 </script>
 
-<Receipt {data} />
+<Receipt {data} integrated={data.integrated} />

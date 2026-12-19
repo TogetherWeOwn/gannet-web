@@ -11,7 +11,7 @@
 </svelte:head>
 
 {#if data.receipt}
-	<Receipt data={data.receipt} />
+	<Receipt data={data.receipt} integrated={data.integrated} />
 {:else}
 
 <h1>Receipts</h1>
@@ -26,12 +26,15 @@
 	<button type="submit">Find receipt</button>
 </form>
 
-<h2>Simulated receipts</h2>
+<h2>{data.integrated ? 'Recent requests' : 'Simulated receipts'}</h2>
 <ul>
 	{#each data.requests as request (request)}
 		<li><a href={receiptHref(request)}><code>{request}</code></a></li>
 	{/each}
 </ul>
+{#if data.integrated}
+	<p><a href="/account">Return to account</a> to check your balance or run a request.</p>
+{/if}
 {/if}
 
 <style>

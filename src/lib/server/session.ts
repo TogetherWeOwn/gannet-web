@@ -1,7 +1,6 @@
-// Web sessions. Gannet's identity service (M4, reached in M6) owns users, memberships and recovery; the web
-// owns only an opaque session id and re-checks it on every request, so an identity event ends access at once.
-// Until M6 the only identity source is the fictional one a test build compiles in.
-import { redirect, type Cookies } from '@sveltejs/kit';
+// The private Worker rechecks expiring test tickets with Rust on each request.
+// The fixture build uses a separate in-memory directory.
+import { error, redirect, type Cookies } from '@sveltejs/kit';
 
 export type Role = 'owner' | 'member';
 
@@ -44,6 +43,7 @@ export function forget(cookies: Cookies): void {
 
 // Every account page and action starts here, so no account data is read without current authority.
 export function access(locals: App.Locals): Access {
+	if (locals.unavailable) error(503, 'The private gateway is unavailable. Check your request ID before trying again.');
 	if (!locals.access) redirect(303, locals.ended ? '/signin?ended=1' : '/signin');
 	return locals.access;
 }

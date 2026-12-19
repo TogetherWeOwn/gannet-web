@@ -1,4 +1,5 @@
-// The generated gannet-core client, pointed at the simulated API on this site. M6 points it at the real one.
+// The generated client reads packaged catalog and quote examples in both modes.
+// Private account reads use the signed service binding in gateway.ts.
 import { ApiError, ContractError, createClient, type Client } from '../contract.ts';
 import { simKeyOf } from './core.ts';
 

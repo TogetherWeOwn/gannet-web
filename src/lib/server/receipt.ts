@@ -4,7 +4,10 @@
 import { error } from '@sveltejs/kit';
 import { receiptHref, simReceiptsPath } from '../receipts.ts';
 import { api } from './api.ts';
-import { FIRST_USE, simKeyOf } from './core.ts';
+import { access } from './session.ts';
+import { history as gatewayHistory } from './gateway.ts';
+import { receiptCommand } from '../command.ts';
+import { catalog as reviewed, FIRST_USE, simKeyOf } from './core.ts';
 import { readHistory, receiptScenario } from './ledger.ts';
 import { curl } from './sim.ts';
 
@@ -15,6 +18,19 @@ type Event = Parameters<typeof api>[0] & { locals: App.Locals };
 export const readerOf = (locals: App.Locals): string | null => (locals.access ? locals.access.account.core : FIRST_USE);
 
 export async function receipt(event: Event, request: string) {
+	if (event.locals.integration) {
+		access(event.locals);
+		const member = event.locals.member;
+		if (!member) error(503, 'Account unavailable.');
+		if (!/^[!-~]{1,128}$/.test(request)) error(400, 'Invalid request ID.');
+		const rows = await gatewayHistory(member, request).catch(() => error(503, 'Receipt unavailable. Refresh before retrying.'));
+		if (!rows) error(404, 'No receipt found in this account.');
+		return {
+			request, href: receiptHref(request), command: receiptCommand(event.url.origin, request),
+			history: { state: 'ok' as const, value: rows },
+			models: reviewed.models.map((m) => ({ id: m.id, name: m.name }))
+		};
+	}
 	const account = readerOf(event.locals);
 	const key = account === null ? undefined : simKeyOf(account);
 	if (account === null || key === undefined) error(404, `No receipt for request ${request}.`);
