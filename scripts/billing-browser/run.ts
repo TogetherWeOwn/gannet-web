@@ -1,18 +1,26 @@
 // On a disposable hosted runner only, with egress denied and no remote bindings.
-// From Web run GANNET_CORE=/absolute/path/to/core node scripts/billing-browser/run.mjs
+// From Web run GANNET_CORE=/absolute/path/to/core node scripts/billing-browser/run.ts
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { isAbsolute, join } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { chromium } from '@playwright/test';
-import { serve, team } from './app.mjs';
+import { chromium, type Locator, type Page } from '@playwright/test';
+import type { BillingBindings } from '../../src/lib/server/billing-wire.ts';
+import { fixtures, serve, team, type Grants } from './app.ts';
+
+type Price = { cents: number; grant: number; fee: number; tier?: string };
+type Plan = Price & { tier: string };
+type Sale = { link: object; event: { id: string }; balance: { status: string } };
+type Order = { key: string; row: Price; sale: Sale };
+type Scenario = ReturnType<typeof team> & { page: Page; account: string; plan: Plan; orders: Order[] };
+type Expected = { paid: boolean; topup?: boolean; pending?: number; cancel?: boolean; ended?: boolean };
 
 const core = process.env.GANNET_CORE;
 assert(core && isAbsolute(core));
 const tests = join(core, 'crates/gateway/test');
 assert(readFileSync('src/lib/server/billing-wire.ts').equals(readFileSync(join(tests, 'web/billing-wire.ts'))));
-const { runtime } = await import(pathToFileURL(join(tests, 'stripe-runtime.mjs')));
-const { makeSale, delivery } = await import(pathToFileURL(join(tests, 'stripe-fixtures.mjs')));
+const { runtime } = await import(pathToFileURL(join(tests, 'stripe-runtime.mjs')).href);
+const { makeSale, delivery } = await import(pathToFileURL(join(tests, 'stripe-fixtures.mjs')).href);
 
 const origin = 'http://127.0.0.1:4173';
 const billing = origin + '/account/billing';
@@ -21,20 +29,21 @@ const plans = [
 	[50000, 54500, 1480], [100000, 111000, 2930], [200000, 225000, 5830]
 ].map(([cents, grant, fee]) => ({ cents, grant, fee, tier: 'usd' + cents / 100 }));
 const wallet = { cents: 20000, grant: 20400, fee: 610 };
-const usd = cents => (BigInt(cents) / 100n) + '.' + String(cents % 100).padStart(2, '0') + '0000000000';
-const display = cents => '$' + (cents / 100).toLocaleString('en-US', { minimumFractionDigits: 2 });
-const pico = cents => String(BigInt(cents) * 10000000000n);
+const usd = (cents: number) => (BigInt(cents) / 100n) + '.' + String(cents % 100).padStart(2, '0') + '0000000000';
+const display = (cents: number) => '$' + (cents / 100).toLocaleString('en-US', { minimumFractionDigits: 2 });
+const pico = (cents: number) => String(BigInt(cents) * 10000000000n);
 const rt = runtime(plans.map(p => p.tier), plans.map(p => 'team_' + p.tier));
-const env = {};
+const env: BillingBindings = {};
 
-async function click(page, name) {
+async function click(page: Page, name: string) {
 	const [response] = await Promise.all([
 		page.waitForNavigation(), page.getByRole('button', { name, exact: true }).click()
 	]);
+	assert(response);
 	assert.equal(response.status(), 200, name + ' HTTP ' + response.status());
 }
 
-async function signIn(page, user) {
+async function signIn(page: Page, user: string) {
 	await page.goto(origin + '/signin');
 	await page.getByLabel('Fictional user ID').fill(user);
 	await click(page, 'Sign in');
@@ -44,25 +53,28 @@ async function signIn(page, user) {
 	assert(cookies.some(c => c.name === 'gannet_session' && c.httpOnly && c.sameSite === 'Lax'));
 }
 
-async function facts(root) {
+async function facts(root: Locator) {
 	await root.waitFor({ state: 'visible' });
 	return root.locator('dt').evaluateAll(labels => Object.fromEntries(labels.map(label => {
 		const value = label.nextElementSibling;
-		return [label.innerText, [value.innerText.trim(), value.querySelector('data')?.value]];
+		if (!(label instanceof HTMLElement && value instanceof HTMLElement)) throw new Error('Missing billing fact');
+		return [label.innerText, [value.innerText.trim(), value.querySelector('data')?.value]] as const;
 	})));
 }
 
-async function compare(c, stage, { paid, topup = false, pending = 0, cancel = false, ended = false }) {
+async function compare(c: Scenario, stage: string, { paid, topup = false, pending = 0, cancel = false, ended = false }: Expected) {
 	const { page, account, plan, calls, orders } = c;
 	const before = calls.length;
 	const response = await page.goto(billing);
+	assert(response);
 	assert.equal(response.status(), 200);
 	assert.equal(response.headers()['cache-control'], 'no-store');
 	assert.match(response.headers().vary, /cookie/i);
 	const root = page.getByTestId('billing');
 	const dom = await facts(root);
 	assert(calls.length > before);
-	const v = calls.at(-1).view;
+	const v = calls.at(-1)?.view;
+	assert(v);
 	assert.equal(v.account, account);
 	const ledger = await rt.system(account, 'ledger/state');
 	const cash = await rt.system(account, 'billing/report');
@@ -83,6 +95,7 @@ async function compare(c, stage, { paid, topup = false, pending = 0, cancel = fa
 	assert.equal('Renews' in dom, !!seats && !cancel);
 	assert.equal(v.renew_at_ms !== null, !!seats);
 	if (seats) {
+		assert(v.renew_at_ms !== null);
 		const date = new Intl.DateTimeFormat('en-GB', {
 			timeZone: 'UTC', day: 'numeric', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit'
 		}).format(v.renew_at_ms);
@@ -122,7 +135,7 @@ async function compare(c, stage, { paid, topup = false, pending = 0, cancel = fa
 	return v;
 }
 
-async function purchase(c, row) {
+async function purchase(c: Scenario, row: Price) {
 	const { page, orders, account } = c;
 	const kind = row.tier ? 'subscription' : 'top-up';
 	if (row.tier) await page.getByLabel('Monthly plan').selectOption(row.tier);
@@ -133,9 +146,9 @@ async function purchase(c, row) {
 	assert.deepEqual(quote['Credit to add'], [display(row.grant), usd(row.grant)]);
 	await click(page, 'Confirm test checkout');
 	const key = await page.locator('[role=status] code').innerText();
-	const sale = makeSale({ ...row, account, key, tag: account + '_' + orders.length });
+	const sale: Sale = makeSale({ ...row, account, key, tag: account + '_' + orders.length });
 	orders.push({ key, row, sale });
-	const notice = (type, suffix) => delivery(sale, type, sale.event.id + '_' + suffix);
+	const notice = (type: string, suffix: string) => delivery(sale, type, sale.event.id + '_' + suffix);
 	rt.publish(sale);
 	await rt.system(account, 'billing/stripe-link', sale.link);
 	await rt.send(sale.event, 401, { change: true });
@@ -151,18 +164,19 @@ async function purchase(c, row) {
 	await compare(c, kind + '-settled', paid);
 }
 
-async function replay(orders, stage) {
+async function replay(orders: Order[], stage: string) {
 	for (const { sale } of orders) {
 		await rt.send(sale.event);
 		await rt.send(delivery(sale, 'invoice.paid', sale.event.id + '_' + stage));
 	}
 }
 
-async function accessControls(c) {
+async function accessControls(c: Scenario) {
 	const { page, account, directory, calls, plan } = c;
 	const valid = env.GANNET_ACCESS;
-	const [[hash, grant]] = Object.entries(JSON.parse(valid));
-	const submit = async (by, expected) => {
+	assert(valid);
+	const [[hash, grant]] = Object.entries(JSON.parse(valid) as Grants);
+	const submit = async (by: string, expected: number) => {
 		const response = await page.request.post(billing, {
 			headers: { origin }, form: { account, by, op: 'quote', kind: 'topup', amount: '200' }
 		});
@@ -173,7 +187,7 @@ async function accessControls(c) {
 		['expired', { expires: Date.now() - 1 }],
 		['wrong-account', { accounts: [{ id: 'another_team', generation: '0' }] }],
 		['wrong-user', { user: 'reader' }]
-	]) {
+	] as const) {
 		const before = calls.length;
 		env.GANNET_ACCESS = JSON.stringify({ [hash]: { ...grant, ...change } });
 		await page.goto(billing);
@@ -200,16 +214,16 @@ async function accessControls(c) {
 	const count = calls.length;
 	await signIn(page, 'reader');
 	assert.equal(await page.getByRole('link', { name: 'Billing' }).count(), 0);
-	assert.equal((await page.goto(billing)).status(), 404);
+	assert.equal((await page.goto(billing))?.status(), 404);
 	assert.equal(await page.locator('data, tbody tr').count(), 0);
 	await submit('reader', 404);
 	assert.equal(calls.length, count);
 	console.log(plan.tier, 'Rust recovery 401, stale quote 409, directory ended cookie removed, member GET/POST 404');
 }
 
-async function exercise(page, plan) {
+async function exercise(page: Page, plan: Plan) {
 	const account = 'team_' + plan.tier;
-	const c = { page, account, plan, orders: [], ...team(rt, env, account) };
+	const c: Scenario = { page, account, plan, orders: [], ...team(rt, env, account) };
 	await rt.system(account, 'create', { kind: 'team', owner: 'owner', name: 'Fictional team' });
 	await page.goto(billing);
 	assert.equal(page.url(), origin + '/signin');
@@ -254,7 +268,7 @@ try {
 	for (const plan of plans) {
 		const page = await browser.newPage({ viewport: { width: 1200, height: 900 }, locale: 'en-US' });
 		page.setDefaultTimeout(8000);
-		const errors = [];
+		const errors: string[] = [];
 		page.on('pageerror', () => errors.push('client error'));
 		page.on('request', request => {
 			if (new URL(request.url()).origin !== origin) errors.push('non-loopback request');
@@ -267,6 +281,6 @@ try {
 } finally {
 	await browser?.close();
 	await server?.close();
-	delete globalThis.fixtureIdentity;
+	delete fixtures.fixtureIdentity;
 	await rt.close();
 }

@@ -2,13 +2,22 @@
 // Keep the application hooks, cookie helpers, route guards and billing transport.
 import assert from 'node:assert/strict';
 import { resolve } from 'node:path';
-import { createBuilder, preview } from 'vite';
+import { createBuilder, preview, type InlineConfig } from 'vite';
 import { sveltekit } from '@sveltejs/kit/vite';
 import { Directory } from '../../src/lib/server/test/identity.ts';
+import type { Identity } from '../../src/lib/server/session.ts';
+import type { BillingBindings } from '../../src/lib/server/billing-wire.ts';
+import type { readBilling } from '../../src/lib/server/billing.ts';
 
-export async function serve(env) {
+type Pair = { env: Required<BillingBindings>; session: string };
+type Runtime = { owner(account: string, handler: (pair: Pair) => Pair): Pair };
+type View = ReturnType<typeof readBilling> & { stock: { units: number } };
+export type Grants = Record<string, { user: string; expires: number; accounts: { id: string; generation: string }[] }>;
+export const fixtures = globalThis as typeof globalThis & { fixtureIdentity?: Identity };
+
+export async function serve(env: BillingBindings) {
 	const session = resolve('src/lib/server/session.ts');
-	const config = () => ({
+	const config = (): InlineConfig => ({
 		configFile: false,
 		logLevel: 'error',
 		define: { __GANNET_TEST_IDENTITY__: 'false' },
@@ -25,7 +34,7 @@ export async function serve(env) {
 				compilerOptions: { runes: ({ filename }) => filename.split(/[/\\]/).includes('node_modules') ? undefined : true },
 				adapter: {
 					name: 'private-billing-test',
-					adapt() {},
+					async adapt() {},
 					emulate: () => ({ platform: () => ({ env }) })
 				}
 			})
@@ -34,32 +43,33 @@ export async function serve(env) {
 	const builder = await createBuilder(config());
 	await builder.buildApp();
 	const server = await preview({ ...config(), preview: { host: '127.0.0.1', port: 4173, strictPort: true } });
-	assert.equal(server.httpServer.address().address, '127.0.0.1');
+	const bound = server.httpServer.address();
+	assert(bound && typeof bound === 'object' && bound.address === '127.0.0.1');
 	return server;
 }
 
 // A fresh test directory represents one team. Its own session and grant checks
 // still run on every request. The opaque cookie has the ticket.account shape
 // required by the Web signer. No ticket, key or directory goes into the page.
-export function team(rt, env, account) {
+export function team(rt: Runtime, env: BillingBindings, account: string) {
 	const directory = new Directory();
 	directory.addAccount({ id: account, kind: 'team', name: 'Fictional team', core: account });
-	for (const [user, role] of [['owner', 'owner'], ['reader', 'member']]) {
+	for (const [user, role] of [['owner', 'owner'], ['reader', 'member']] as const) {
 		directory.addUser(user, 'Fictional ' + user);
 		assert.equal(directory.apply({ type: 'member_added', account, user, role }), 'applied');
 	}
-	const sessions = new Map();
-	const calls = [];
-	const grants = {};
-	globalThis.fixtureIdentity = {
+	const sessions = new Map<string, string>();
+	const calls: { status: number; view: View | null }[] = [];
+	const grants: Grants = {};
+	fixtures.fixtureIdentity = {
 		listed: ['owner', 'reader'],
 		signIn(user) {
 			const token = directory.signIn(user);
 			if (!token) return null;
 			const active = directory.switchTo(token, account);
-			assert.equal(active.account.id, account);
+			assert(active && active !== 'not_found' && active.account.id === account);
 			const pair = rt.owner(account, value => value);
-			const [[digest, grant]] = Object.entries(JSON.parse(pair.env.GANNET_ACCESS));
+			const [[digest, grant]] = Object.entries(JSON.parse(pair.env.GANNET_ACCESS) as Grants);
 			grant.user = user;
 			grants[digest] = grant;
 			env.GANNET_ACCESS = JSON.stringify(grants);
@@ -67,7 +77,7 @@ export function team(rt, env, account) {
 			env.GANNET_BILLING = {
 				async fetch(request) {
 					const response = await pair.env.GANNET_BILLING.fetch(request);
-					const view = response.ok ? await response.clone().json() : null;
+					const view = response.ok ? await response.clone().json() as View : null;
 					calls.push({ status: response.status, view });
 					return response;
 				}
@@ -76,15 +86,15 @@ export function team(rt, env, account) {
 			return pair.session;
 		},
 		resolve(session) {
-			const current = directory.resolve(sessions.get(session));
+			const current = directory.resolve(sessions.get(session) ?? '');
 			return current && { ...current, session };
 		},
 		signOut(session) {
-			directory.signOut(sessions.get(session));
+			directory.signOut(sessions.get(session) ?? '');
 			sessions.delete(session);
 		},
 		switchTo(session, id) {
-			return directory.switchTo(sessions.get(session), id);
+			return directory.switchTo(sessions.get(session) ?? '', id);
 		}
 	};
 	return { directory, calls };
