@@ -1,4 +1,5 @@
 import { openapi } from '@gannet/contract';
+import { coveredStartFee, verifyComputerFees } from '../computer-fee.ts';
 import { createClient, headline, type Amount, type MachineSize } from '../contract.ts';
 import { MACHINE_SIZE } from '../format.ts';
 
@@ -76,19 +77,18 @@ export async function computerView(text: string, account: string, role: 'owner' 
 		requireValid(receipts.every(r => r.account === account && r.item.kind === 'machine' && (!machine || machine === r.item.size)));
 		const last = receipts[receipts.length - 1];
 		const fee = amount(row.fee);
-		if (last.status === 'settled') {
-			const fixed = object((row.receipts as unknown[]).at(-1)).computer_fee;
-			if (fee !== '0.000000000000' || fixed !== undefined) {
-				const kind = machine ? 'start' : 'snapshot_day';
-				requireValid(object(fixed)[kind] === fee && Object.keys(object(fixed)).length === 1);
-			}
-			if (machine) {
-				const seconds = instant(row.stop) - instant(row.start);
-				requireValid(seconds === 0 ? last.lines.length === 0 : last.lines.length === 1
-					&& last.lines[0].meter === 'machine_seconds' && last.lines[0].quantity === seconds);
-			} else requireValid(last.lines.length === 0);
+		const fixed = await verifyComputerFees(receipts);
+		const settlement = receipts.find(r => r.status === 'settled');
+		if (!machine) {
+			requireValid(fixed?.kind === 'snapshot_day' && fixed.amount === fee);
+		} else if (settlement) {
+			requireValid(fixed ? fixed.kind === 'start' && fixed.amount === fee : fee === '0.000000000000');
+			const seconds = instant(row.stop) - instant(row.start);
+			const { lines } = settlement;
+			requireValid(seconds === 0 ? lines.length === 0 : lines.length === 1 && lines[0].quantity === seconds);
+		} else {
+			requireValid(coveredStartFee(last, fee));
 		}
-		if (!machine) requireValid(last.status === 'settled' || last.status === 'corrected');
 		return {
 			id,
 			fee,
