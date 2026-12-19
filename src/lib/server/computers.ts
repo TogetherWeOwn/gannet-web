@@ -68,7 +68,8 @@ async function call(env: Binding, access: Access, input?: Command) {
 			method: input ? 'POST' : 'GET',
 			headers: { authorization: `Bearer ${key}`, 'content-type': 'application/json' },
 			body: input ? JSON.stringify({ ...input, expected_user: access.user.id }) : undefined,
-			redirect: 'error'
+			// Workers supports manual redirects here. Only a direct 200 can supply a view.
+			redirect: 'manual'
 		}));
 		return { response, fixture: false };
 	}
