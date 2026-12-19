@@ -1,8 +1,10 @@
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
+import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import { computerView } from '../src/lib/server/computer-view.ts';
-import { command, computers, intent } from '../src/lib/server/computers.ts';
-import { fixtureView } from '../src/lib/server/test/computers.ts';
+import { command, computers, intent, type Command } from '../src/lib/server/computers.ts';
+import { computerFixture, fixtureView } from '../src/lib/server/test/computers.ts';
 import { Directory, seed } from '../src/lib/server/test/identity.ts';
 
 const directory = new Directory();
@@ -82,8 +84,14 @@ const discard = { request: 'two', action: { op: 'delete_snapshot', source: 'snap
 const removed = (view: ReturnType<typeof fixtureView>) => ({ ...view, runs: view.runs.map(r => r.id === kept ? { ...r, state: 'removed' } : r) });
 
 async function act(input: Parameters<typeof computers>[2], view: object) {
-	const service = { fetch: async () => Response.json({ ...view, user: users.ana }) };
-	return (await computers({ env: { GATEWAY: service, GANNET_COMPUTER_KEYS: JSON.stringify([binding]) } }, owner, input)).state;
+	let sent = 0;
+	const service = { fetch: async () => {
+		sent++;
+		return Response.json({ ...view, user: users.ana });
+	} };
+	const { state } = await computers({ env: { GATEWAY: service, GANNET_COMPUTER_KEYS: JSON.stringify([binding]) } }, owner, input);
+	assert.equal(sent, 1, 'a command is sent once, confirmed or not');
+	return state;
 }
 
 for (const [name, input, done, stale] of [
@@ -101,23 +109,99 @@ for (const [name, input, done, stale] of [
 	});
 }
 
-test('a renewal needs its own receipt, not just the snapshot', async () => {
-	const { readFileSync } = await import('node:fs');
-	const receipts = JSON.parse(readFileSync(new URL('./support/paid-computers.json', import.meta.url), 'utf8')).snapshot_day;
-	const [{ request }] = receipts;
-	const view = { ...fixtureView(), snapshots: [{ ...snapshot, paid: true }] };
-	const paid = { ...view, storage: [{ id: request, snapshot: 'snap', fee: '0.080000000000', receipts: receipts.map((r: object) => ({ ...r, account: core })) }] };
-	const renew = { request, action: { op: 'renew', source: 'snap', max_fee: '0.080000000000' } } as const;
-	assert.equal(await act(renew, paid), 'ready');
-	assert.equal(await act(renew, view), 'unknown');
+// Real Rust receipts of a $0.15 start and an $0.08 snapshot day, moved to this account, request and size.
+const { start: startReceipts, snapshot_day: dayReceipts } = JSON.parse(readFileSync(new URL('./support/paid-computers.json', import.meta.url), 'utf8'));
+const histories = (receipts: any[], request: string, size: string) => receipts.map(r => {
+	const [kind, digest] = r.event.split(':');
+	const event = digest ? `${kind}:${createHash('sha256').update(request).digest('hex').slice(0, 32)}` : request;
+	return { ...r, account: core, request, event, item: { ...r.item, size } };
 });
+const { as_of: now } = fixtureView();
+const paidJob = (id: string, changes: object = {}, size = 'default') => ({
+	id, size, state: 'kept', start: now - 1, stop: now, expires: now - 1 + 3600, fee: '0.150000000000', receipts: histories(startReceipts, id, size), ...changes
+});
+const day = (id: string, snapshot: string, size = 'default') => ({ id, snapshot, fee: '0.080000000000', receipts: histories(dayReceipts, id, size) });
+const world = ({ runs = [] as object[], ...changes }) => ({ ...fixtureView(), ...changes, runs: [...runs, ...fixtureView().runs] });
+const gone = (view: ReturnType<typeof world>) => ({ ...view, runs: view.runs.map((r: any) => r.id === kept ? { ...r, state: 'removed' } : r) });
+const one = (changes: object, pending = false) => {
+	const [run, ...rest] = fixtureView('one', pending).runs;
+	return { ...fixtureView('one', pending), runs: [{ ...run, ...changes }, ...rest] };
+};
+const sized = (size: string) => one({ size, receipts: fixtureView('one').runs[0].receipts.map(r => ({ ...r, item: { ...r.item, size } })) });
+const held = { ...snapshot, id: 'saved', paid: true, expires: now + 100 };
+const refusedResume = await computerFixture('refused', { request: 'two', action: { op: 'resume', source: kept, seconds: 3600, max_fee: '0.000000000000' } }).json();
+
+const fee = '0.150000000000';
+const price = '0.080000000000';
+const begin = (op: 'create' | 'fork' | 'resume', changes: object = {}) => ({
+	request: 'two', action: { op, ...(op === 'create' ? { size: 'default' } : { source: kept }), seconds: 3600, max_fee: fee, ...changes }
+}) as Command;
+const buy = (changes: object = {}) => ({ request: 'snap', action: { ...save.action, max_fee: price, ...changes } }) as Command;
+const extend = (changes: object = {}) => ({ request: 'two', action: { op: 'renew', source: 'saved', max_fee: price, ...changes } }) as Command;
+const bought = { snapshots: [{ ...snapshot, paid: true, expires: now + 86400 }], storage: [day('snap', 'snap')] };
+const extended = { snapshots: [held], storage: [day('saved', 'saved'), day('two', 'saved')] };
+
+for (const [name, input, view] of [
+	['a large computer', { ...create, action: { ...create.action, size: 'large' } }, sized('large')],
+	['a job whose start Core still has to find', create, { ...one({ start: null }, true), as_of: now + 11 }],
+	['a start at exactly the authorized fee', begin('create'), world({ runs: [paidJob('two')] })],
+	['a start below the authorized fee', begin('create', { max_fee: '0.200000000000' }), world({ runs: [paidJob('two')] })],
+	['a fee authorized with padding', begin('create', { max_fee: '000.150000000000' }), world({ runs: [paidJob('two')] })],
+	['a replay after the job was removed', begin('create'), world({ runs: [paidJob('two', { state: 'removed' })] })],
+	['a fork', begin('fork'), world({ runs: [paidJob('two')] })],
+	['a fork replayed after its source was removed', begin('fork'), gone(world({ runs: [paidJob('two')] }))],
+	['a resumed machine', begin('resume'), gone(world({ runs: [paidJob('two')] }))],
+	['a resume the supplier refused, source kept', begin('resume', { max_fee: '0.000000000000' }), refusedResume],
+	['a start from a snapshot', begin('resume', { source: 'saved' }), world({ runs: [paidJob('two')], snapshots: [held] })],
+	['a start from a paid snapshot that has since expired', begin('resume', { source: 'saved' }), world({ runs: [paidJob('two')], storage: [day('saved', 'saved')] })],
+	['a stop replayed after removal', { request: 'two', action: { op: 'stop', source: kept } }, gone(world({}))],
+	['a paid snapshot at exactly the authorized fee', buy(), world(bought)],
+	['an included snapshot under a higher authorized fee', buy(), world({ snapshots: [snapshot] })],
+	['a renewal at exactly the authorized fee', extend(), world(extended)],
+	['a renewal replayed after the snapshot was deleted', extend(), world({ storage: extended.storage })]
+] as [string, Command, object][]) {
+	test(`${name} is confirmed`, async () => assert.equal(await act(input, view), 'ready'));
+}
+
+for (const [name, input, view] of [
+	['a large computer answered with default', { ...create, action: { ...create.action, size: 'large' } }, fixtureView('one')],
+	['a default computer answered with large', create, sized('large')],
+	['a start above the authorized fee by the smallest unit', begin('create', { max_fee: '0.149999999999' }), world({ runs: [paidJob('two')] })],
+	['a paid start when none was authorized', begin('create', { max_fee: '0.000000000000' }), world({ runs: [paidJob('two')] })],
+	['a longer time limit', create, one({ expires: now + 3601 })],
+	['a shorter time limit', create, one({ expires: now + 3599 })],
+	['a longer time limit before the start is known', create, one({ start: null, expires: now + 3612 }, true)],
+	['a fork of another size', begin('fork'), world({ runs: [paidJob('two', {}, 'large')] })],
+	['a fork above the authorized fee', begin('fork', { max_fee: '0.149999999999' }), world({ runs: [paidJob('two')] })],
+	['a fork without its source', begin('fork', { source: 'missing' }), world({ runs: [paidJob('two')] })],
+	['a resume that left its source kept', begin('resume'), world({ runs: [paidJob('two')] })],
+	['a resume of another size', begin('resume'), gone(world({ runs: [paidJob('two', {}, 'large')] }))],
+	['a resume above the authorized fee', begin('resume', { max_fee: '0.149999999999' }), gone(world({ runs: [paidJob('two')] }))],
+	['a start from a snapshot of another size', begin('resume', { source: 'saved' }), world({ runs: [paidJob('two')], snapshots: [{ ...held, size: 'large' }] })],
+	['a start from a snapshot the view never shows', begin('resume', { source: 'saved' }), world({ runs: [paidJob('two')] })],
+	['a stop answered with a refused job', { request: 'three', action: { op: 'stop', source: 'two' } }, refusedResume],
+	['snapshot build_1 answered with build_2', save, world({ snapshots: [{ ...snapshot, name: 'build_2' }] })],
+	['a snapshot of another size', save, world({ snapshots: [{ ...snapshot, size: 'large' }] })],
+	['a snapshot listed under two names', save, world({ snapshots: [snapshot, { ...snapshot, name: 'build_2' }] })],
+	['a paid snapshot above the authorized fee', buy({ max_fee: '0.079999999999' }), world(bought)],
+	['a paid snapshot without its receipt', buy(), world({ snapshots: bought.snapshots })],
+	['a paid snapshot whose receipt names another', buy(), world({ ...bought, storage: [day('snap', 'saved')] })],
+	['an included snapshot with a charge', buy(), world({ ...bought, snapshots: [snapshot] })],
+	['a snapshot charge without the snapshot', buy(), world({ storage: bought.storage })],
+	['a renewal receipt for another snapshot', extend(), world({ ...extended, storage: [day('saved', 'saved'), day('two', 'other')] })],
+	['a renewal above the authorized fee by the smallest unit', extend({ max_fee: '0.079999999999' }), world(extended)],
+	['a renewal of an included snapshot', extend(), world({ ...extended, snapshots: [{ ...held, paid: false }] })],
+	['a renewal billed at another size', extend(), world({ ...extended, storage: [day('two', 'saved', 'large')] })],
+	['a renewal without its receipt', extend(), world({ snapshots: [held], storage: [day('saved', 'saved')] })]
+] as [string, Command, object][]) {
+	test(`${name} is never confirmed`, async () => assert.equal(await act(input, view), 'unknown'));
+}
 
 test('fees compare by value, so padding the contract allows is not damage', async () => {
 	const view = fixtureView();
 	const padded = { ...view, runs: view.runs.map(r => ({ ...r, fee: '00' + r.fee })) };
 	const result = await computerView(JSON.stringify(padded), core);
 	assert.deepEqual(result.runs.map(r => r.fee), ['000.000000000000', '000.000000000000']);
-	const { readFileSync } = await import('node:fs');
 	const { start, snapshot_day } = JSON.parse(readFileSync(new URL('./support/paid-computers.json', import.meta.url), 'utf8'));
 	const reply = (startFee: string, dayFee: string) => computerView(JSON.stringify({
 		...view, account: start[0].account,
