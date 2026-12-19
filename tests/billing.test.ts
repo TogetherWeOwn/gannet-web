@@ -20,11 +20,22 @@ const confirmed = {
 };
 const url = new URL('https://web.example/account/billing');
 
-function page(reply: (request: Request) => Promise<Response>, fields: Record<string, string> = {}, role = 'owner', entry = grant) {
+// One browser. Its cookies outlive the page that set them.
+function browser() {
+	const held = new Map<string, { value: string; options: Record<string, unknown> }>();
+	return {
+		held,
+		get: (name: string) => held.get(name)?.value,
+		set: (name: string, value: string, options: Record<string, unknown>) => void held.set(name, { value, options }),
+		delete: (name: string) => void held.delete(name)
+	};
+}
+
+function page(reply: (request: Request) => Promise<Response>, fields: Record<string, string> = {}, role = 'owner', entry = grant, cookies = browser()) {
 	const env = { GANNET_ACCESS: JSON.stringify({ [digest]: entry }), GANNET_BILLING_KEY: testKey, GANNET_BILLING: { fetch: reply } };
 	const body = new URLSearchParams({ account: account.id, by: user.id, ...fields });
 	const request = new Request(url, { method: 'POST', body });
-	return { url, request, platform: { env }, locals: { access: { account, user, role, session: ticket + '.' + account.core } } } as never;
+	return { url, request, cookies, platform: { env }, locals: { access: { account, user, role, session: ticket + '.' + account.core } } } as never;
 }
 
 test('private owner POST signs the exact body, path, caller and account with a new nonce on each retry', async () => {
@@ -137,4 +148,85 @@ test('one quote binds every amount. An unknown checkout keeps its original refer
 	assert.ok('status' in unknown && unknown.status === 503 && 'reference' in unknown.data);
 	assert.equal(unknown.data.reference, key);
 	assert.equal(JSON.stringify(unknown).includes(testKey), false);
+});
+
+const checkout = { op: 'checkout', kind: 'upgrade', tier: 'usd100', key, revision: '2', ...confirmed };
+const attempt = { op: 'checkout', key, purchase: { kind: 'upgrade', tier: 'usd100' }, ...confirmed };
+const invoice = { ...upgrade.invoices[0], key, kind: 'upgrade', state: 'pending', due: upgrade.quote.due, grant: '0.000000000000', settled: false };
+
+// Sends a form or opens the page in one browser, and returns what the owner can retry afterwards.
+function owner(cookies = browser()) {
+	const open = async (reply: object = view) => {
+		const result = await load(page(async () => Response.json(reply), {}, 'owner', grant, cookies));
+		return 'retry' in result ? result.retry : undefined;
+	};
+	const send = async (reply: () => Promise<Response>, fields: Record<string, string> = checkout) => {
+		const result = await actions.default(page(reply, fields, 'owner', grant, cookies));
+		return 'status' in result ? result.status : 200;
+	};
+	return { cookies, open, send };
+}
+const lost = async () => { throw new Error('No answer'); };
+const refuse = (status: number, body: object | null) => async () => Response.json(body, { status });
+
+test('an uncertain checkout survives a refresh until it is recorded or the account moves on', async () => {
+	const { cookies, open, send } = owner();
+	assert.equal(await open(), null);
+	assert.equal(await send(lost), 503);
+	for (let i = 0; i < 2; i++) assert.deepEqual(await open(), { action: attempt, revision: 2 });
+	const [[name, { options }]] = cookies.held;
+	assert.deepEqual([options.httpOnly, options.sameSite, options.path], [true, 'lax', '/account/billing']);
+	// A failed read of the account proves nothing about the checkout.
+	assert.equal((await load(page(lost, {}, 'owner', grant, cookies))).state, 'unavailable');
+	assert.deepEqual(await open(), { action: attempt, revision: 2 });
+	// Another account or owner in this browser never sees it, and does not lose it.
+	const other = { access: { account: { ...account, id: 'team-two' }, user, role: 'owner', session: ticket + '.' + account.core } };
+	const event = page(async () => Response.json(view), {}, 'owner', grant, cookies) as object;
+	const elsewhere = await load({ ...event, locals: other } as never);
+	assert.ok('retry' in elsewhere && elsewhere.retry === null);
+	const { value } = cookies.held.get(name)!;
+	cookies.held.set(name, { value: value.replace(user.id, 'someone'), options });
+	assert.equal(await open(), null);
+	cookies.held.set(name, { value, options });
+	assert.deepEqual(await open(), { action: attempt, revision: 2 });
+	assert.equal(await open({ ...view, invoices: [...view.invoices, invoice] }), null);
+	assert.equal(await open(), null);
+
+	assert.equal(await send(lost), 503);
+	assert.equal(await open({ ...view, stock: { ...view.stock, revision: 3 } }), null);
+	assert.equal(await open(), null);
+});
+
+test('a retry is dropped only when Core says that it recorded nothing', async () => {
+	for (const code of ['billing_conflict', 'resolve_holds', 'review_required', 'reconcile_first', 'membership_floor', 'no_capacity',
+		'invalid_billing_request', 'amount_overflow']) {
+		const { open, send } = owner();
+		assert.equal(await send(lost), 503);
+		assert.equal(await send(refuse(409, { error: code })), 409);
+		assert.equal(await open(), null, code);
+	}
+	for (const [status, body] of [[400, null], [401, { error: 'unauthenticated' }], [403, { error: 'forbidden' }], [404, { error: 'no_route' }],
+		[409, { error: 'reservation_conflict' }], [409, { code: 'billing_conflict' }], [429, null], [502, null], [503, { error: 'schema_mismatch' }]] as const) {
+		const { open, send } = owner();
+		assert.equal(await send(refuse(status, body)), 503, String(status));
+		assert.equal(await send(refuse(status, body)), 503, String(status));
+		assert.deepEqual(await open(), { action: attempt, revision: 2 }, String(status));
+	}
+	// Refusing a second checkout says nothing about the first.
+	const { open, send } = owner();
+	const second = { ...checkout, key: key.replace(/1$/, '2') };
+	assert.equal(await send(lost), 503);
+	assert.equal(await send(refuse(409, { error: 'resolve_holds' }), second), 409);
+	assert.deepEqual(await open(), { action: attempt, revision: 2 });
+});
+
+test('a damaged saved checkout is ignored', async () => {
+	const { cookies, open, send } = owner();
+	assert.equal(await send(lost), 503);
+	const [[name, { value, options }]] = cookies.held;
+	for (const damaged of ['', 'x', value.replace('usd100', 'usd7'), value.replace(/revision=2/, 'revision=-1'), value + '&key=' + key,
+		value.replace('op=checkout', 'op=cancel')]) {
+		cookies.held.set(name, { value: damaged, options });
+		assert.equal(await open(), null, damaged.slice(0, 30));
+	}
 });

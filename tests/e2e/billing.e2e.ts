@@ -50,6 +50,24 @@ test('a $95 upgrade still awaits payment after reload. The $5 monthly balance is
 	await expect(page.getByTestId('billing').locator('data').first()).toHaveText('$5.00');
 });
 
+test('a checkout with no answer keeps its reference through a refresh and is recorded once', async ({ page }) => {
+	await owner(page);
+	await page.goto(path + 'interrupted');
+	await page.getByRole('button', { name: 'Preview upgrade' }).click();
+	const key = await page.getByRole('region', { name: 'Review upgrade' }).locator('input[name=key]').inputValue();
+	await page.getByRole('button', { name: 'Confirm test checkout' }).click();
+	await expect(page.getByRole('alert')).toContainText('The result is unknown');
+	await page.goto(path + 'interrupted');
+	await page.getByRole('link', { name: 'Refresh billing' }).click();
+	const retry = page.getByRole('button', { name: 'Retry this checkout' });
+	await expect(page.locator('form').filter({ has: retry }).locator('input[name=key]')).toHaveValue(key);
+	await retry.click();
+	await expect(page.getByRole('status')).toContainText(key);
+	await page.goto(path + 'interrupted');
+	await expect(page.getByRole('row').filter({ hasText: key })).toHaveCount(1);
+	await expect(retry).toHaveCount(0);
+});
+
 test('wallet quotes stay separate from paid invoices, suspended reloads and cancellations', async ({ page }) => {
 	await owner(page);
 	for (const [amount, grant] of [['200', '$204.00'], ['10000', '$12,500.00']]) {

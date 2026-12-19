@@ -4,10 +4,11 @@ import upgrade from '../../../../tests/support/billing.json' with { type: 'json'
 
 // Fictional owner snapshots for the test build. No processor, service binding or balance writer.
 const pending = new Map<string, string>();
+const interrupted = new Set<string>();
 const zero = '0.000000000000';
 
 export function example(world: string, account: string, name: string, action: Action, revision?: number): Response {
-	const refuse = () => new Response(null, { status: 409 });
+	const refuse = () => Response.json({ error: 'billing_conflict' }, { status: 409 });
 	if (account !== upgrade.account) return refuse();
 	const view = { ...upgrade, quote: null };
 	const plan = replay.find(p => p.tier === name);
@@ -59,7 +60,7 @@ export function example(world: string, account: string, name: string, action: Ac
 			...view, reload: { ...view.reload, amount: '200.000000000000', cap: '400.000000000000', declines: 3 }
 		});
 	}
-	if (name !== 'upgrade') return refuse();
+	if (name !== 'upgrade' && name !== 'interrupted') return refuse();
 	if (action.op === 'quote' || action.op === 'checkout') {
 		const p = action.purchase;
 		if (p.kind === 'topup' && action.op === 'quote') {
@@ -73,6 +74,8 @@ export function example(world: string, account: string, name: string, action: Ac
 			|| action.expected_offset !== upgrade.quote.offset
 			|| action.expected_grant !== upgrade.quote.grant || action.expected_reclaim !== upgrade.quote.reclaim
 			|| (pending.has(world) && pending.get(world) !== action.key)) return refuse();
+		// The first checkout in this example gets no answer.
+		if (name === 'interrupted' && interrupted.size < interrupted.add(world).size) return new Response(null, { status: 503 });
 		pending.set(world, action.key);
 	} else if (action.op !== 'view') return refuse();
 

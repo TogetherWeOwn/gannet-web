@@ -50,9 +50,15 @@ export function makeOwner({ env, session, account: id, by }: Owner) {
 		session, account, user: { id: by, name: by }, role: 'owner', accounts: [{ account, role: 'owner' }]
 	};
 	const locals = { integration: env, access, ended: false };
+	const held = new Map<string, string>();
+	const cookies = {
+		get: (name: string) => held.get(name),
+		set: (name: string, value: string) => void held.set(name, value),
+		delete: (name: string) => void held.delete(name)
+	};
 	return async (action: Action, revision?: number) => {
 		if (action.op === 'view') {
-			const result = await load({ locals, url, request: new Request(url) } as never);
+			const result = await load({ locals, url, cookies, request: new Request(url) } as never);
 			if (result.state !== 'owner') throw new Error('Owner billing unavailable.');
 			return result.billing;
 		}
@@ -60,7 +66,7 @@ export function makeOwner({ env, session, account: id, by }: Owner) {
 		form.set('account', id);
 		form.set('by', by);
 		const request = new Request(url, { method: 'POST', body: form });
-		const result = await actions.default({ locals, url, request } as never);
+		const result = await actions.default({ locals, url, cookies, request } as never);
 		if ('status' in result) throw new Error(`Owner form refused (${result.status}).`);
 		if ('quote' in result && result.quote) return { quote: result.quote, revision: result.revision };
 		if ('key' in action && 'accepted' in result && result.key === action.key && result.accepted === action.op) {
