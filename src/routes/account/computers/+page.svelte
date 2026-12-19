@@ -1,5 +1,6 @@
 <script lang="ts">
 	import Money from '#lib/Money.svelte';
+	import { sameAmount } from '#lib/computer-fee.ts';
 	import { MACHINE_SIZE, STATUS } from '#lib/format.ts';
 	import { usd, type Amount } from '#lib/contract.ts';
 	import type { PageProps } from './$types';
@@ -104,7 +105,7 @@
 						<input required name="name" maxlength="64" pattern="[a-zA-Z0-9_\-]+" placeholder="build_1" />
 					</label>
 					<span>Letters, digits, hyphens and underscores only. Paid storage continues while stopped. You can export metadata or delete the snapshot below.</span>
-					<button>{view.snapshot_fee === zero ? 'Save included snapshot' : 'Save one day for ' + usd(view.snapshot_fee) + ' from wallet'}</button>
+					<button>{sameAmount(view.snapshot_fee, zero) ? 'Save included snapshot' : 'Save one day for ' + usd(view.snapshot_fee) + ' from wallet'}</button>
 				</form>
 			{/if}
 		</section>

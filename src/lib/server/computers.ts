@@ -80,6 +80,28 @@ async function call(env: Binding, access: Access, input?: Command) {
 	return null;
 }
 
+type View = Awaited<ReturnType<typeof computerView>>;
+
+// Core answers an accepted command or its replay with a view that shows the change.
+function confirms({ runs, snapshots, storage }: View, { request, action }: Command) {
+	switch (action.op) {
+		case 'create':
+		case 'fork':
+		case 'resume':
+			return runs.some(r => r.id === request);
+		case 'stop':
+			return runs.some(r => r.id === action.source && r.state !== 'running');
+		case 'remove':
+			return runs.some(r => r.id === action.source && r.state === 'removed');
+		case 'snapshot':
+			return snapshots.some(s => s.id === request) || storage.some(s => s.id === request);
+		case 'renew':
+			return storage.some(s => s.id === request);
+		case 'delete_snapshot':
+			return !snapshots.some(s => s.id === action.source);
+	}
+}
+
 export async function computers(platform: unknown, access: Access, input?: Command) {
 	const core = access.account.core;
 	if (!core) return { state: 'unavailable' } as const;
@@ -91,6 +113,7 @@ export async function computers(platform: unknown, access: Access, input?: Comma
 		if (response.status !== 200) return { state: 'unknown' } as const;
 		const text = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(await response.arrayBuffer());
 		const view = await computerView(text, core, access.role, fixture ? undefined : access.user.id);
+		if (input && !confirms(view, input)) return { state: 'unknown' } as const;
 		return { state: 'ready', view, fixture } as const;
 	} catch {
 		return { state: 'unknown' } as const;
