@@ -71,6 +71,7 @@ export function command(form: FormData, account: string, by: string): Action {
 			return {
 				op, key, purchase: purchase(form, true),
 				expected_due: money(field(form, 'expected_due')),
+				expected_offset: money(field(form, 'expected_offset')),
 				expected_grant: money(field(form, 'expected_grant')),
 				expected_reclaim: money(field(form, 'expected_reclaim'))
 			};

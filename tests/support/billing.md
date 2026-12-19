@@ -14,6 +14,10 @@ The hosted Boat job runs `npm run check` and `npm test`. Its Node tests use a fa
 binding to verify the HMAC, account, revision and retry key. They refuse a stale
 account, changed owner, invalid amount, duplicate invoice and unknown contract.
 The checkout fault leaves the original key available for reconciliation.
+A confirmation returns all four quoted amounts, including the future invoice
+credit for removed seats. A form without one of them is refused before any
+request. If an amount changed, Core refuses the checkout and the owner previews
+the change again.
 
 In the test build, sign in as the first fictional team's owner and open
 `/account/billing?billing=upgrade`. Preview the $100 plan. The shared

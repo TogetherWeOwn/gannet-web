@@ -29,6 +29,7 @@ function fields(action: Exclude<Action, { op: 'view' }>, revision?: number) {
 	}
 	if (action.op === 'checkout') {
 		form.set('expected_due', action.expected_due);
+		form.set('expected_offset', action.expected_offset);
 		form.set('expected_grant', action.expected_grant);
 		form.set('expected_reclaim', action.expected_reclaim);
 	}

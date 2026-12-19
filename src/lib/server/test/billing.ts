@@ -70,6 +70,7 @@ export function example(world: string, account: string, name: string, action: Ac
 		if (p.kind !== 'upgrade' || p.tier !== 'usd100') return refuse();
 		if (action.op === 'quote') return Response.json(upgrade);
 		if (revision !== view.stock.revision || action.expected_due !== upgrade.quote.due
+			|| action.expected_offset !== upgrade.quote.offset
 			|| action.expected_grant !== upgrade.quote.grant || action.expected_reclaim !== upgrade.quote.reclaim
 			|| (pending.has(world) && pending.get(world) !== action.key)) return refuse();
 		pending.set(world, action.key);

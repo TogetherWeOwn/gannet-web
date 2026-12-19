@@ -9,7 +9,10 @@ export type Purchase =
 export type Action =
 	| { op: 'view' }
 	| { op: 'quote'; purchase: Purchase }
-	| { op: 'checkout'; purchase: Purchase; key: string; expected_due: Amount; expected_grant: Amount; expected_reclaim: Amount }
+	| {
+		op: 'checkout'; purchase: Purchase; key: string;
+		expected_due: Amount; expected_offset: Amount; expected_grant: Amount; expected_reclaim: Amount;
+	}
 	| { op: 'cancel' | 'disable'; key: string }
 	| { op: 'downgrade'; key: string; tier: TierId }
 	| { op: 'configure'; key: string; amount: Amount; cap: Amount };

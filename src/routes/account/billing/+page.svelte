@@ -33,7 +33,7 @@
 	{/if}
 {/snippet}
 
-{#snippet checkout(p: Purchase, due: string, grant: string, reclaim: string, key: string, revision: number | undefined, button: string)}
+{#snippet checkout(p: Purchase, due: string, offset: string, grant: string, reclaim: string, key: string, revision: number | undefined, button: string)}
 	<form method="POST">
 		{@render context('checkout', key, revision)}
 		<input type="hidden" name="kind" value={p.kind} />
@@ -41,6 +41,7 @@
 		{#if 'seats' in p}<input type="hidden" name="seats" value={p.seats} />{/if}
 		{#if 'amount' in p}<input type="hidden" name="amount" value={p.amount} />{/if}
 		<input type="hidden" name="expected_due" value={due} />
+		<input type="hidden" name="expected_offset" value={offset} />
 		<input type="hidden" name="expected_grant" value={grant} />
 		<input type="hidden" name="expected_reclaim" value={reclaim} />
 		<button type="submit">{button}</button>
@@ -80,8 +81,11 @@
 		</div>
 	{:else if result && 'retry' in result && isCheckout(result.retry)}
 		{@const retry = result.retry}
-		<p>Retry the same checkout for {usd(retry.expected_due)} with the same invoice reference.</p>
-		{@render checkout(retry.purchase, retry.expected_due, retry.expected_grant, retry.expected_reclaim, retry.key, result.revision, 'Retry this checkout')}
+		<p>
+			Retry the same checkout for {usd(retry.expected_due)} with the same invoice reference.
+			{#if retry.purchase.kind === 'remove_seats'}Future invoice credit {usd(retry.expected_offset)}.{/if}
+		</p>
+		{@render checkout(retry.purchase, retry.expected_due, retry.expected_offset, retry.expected_grant, retry.expected_reclaim, retry.key, result.revision, 'Retry this checkout')}
 	{:else if result && 'quote' in result && result.quote && result.purchase && result.key}
 		{@const p = result.purchase}
 		{@const q = result.quote}
@@ -101,7 +105,7 @@
 			</dl>
 			<p>Credit and seats change only after confirmation. No real money moves.</p>
 			{#if p.kind === 'subscribe'}<p>You pay for the greater of active members and reserved seats.</p>{/if}
-			{@render checkout(p, q.due, q.grant, q.reclaim, result.key, result.revision, 'Confirm test checkout')}
+			{@render checkout(p, q.due, q.offset, q.grant, q.reclaim, result.key, result.revision, 'Confirm test checkout')}
 		</section>
 	{:else if result && 'accepted' in result}
 		<p class="panel" role="status">

@@ -48,7 +48,7 @@ export const actions = {
 			action = command(form, account.id, user.id);
 			if ('key' in action) expected = revision(form);
 		} catch {
-			return fail(400, { message: 'Check the account and values. Enter dollars with up to two decimal places and whole seats.' });
+			return fail(400, { message: 'Check the account and values. Enter dollars with up to two decimal places and whole seats. To confirm a change, preview it again.' });
 		}
 		try {
 			const response = await call(account.core, user.id, action, expected);
