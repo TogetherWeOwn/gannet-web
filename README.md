@@ -4,7 +4,7 @@ The Gannet website. It runs SvelteKit on Cloudflare Workers through `@sveltejs/a
 
 ## gannet-core contract
 
-Rust is the price authority. The site reads prices and receipt histories through the generated `@gannet/contract` client. Private sessions and key controls use a separate signed Worker binding. It shows amounts as Rust sent them and does no arithmetic on money.
+Rust is the price authority. The site reads prices and receipt histories through the generated `@gannet/contract` client. Private sessions and key controls use a separate signed Worker binding. Web shows the amounts Rust sends. It checks machine receipt sums and wallet coverage in exact trillionths of a dollar before display. Only Rust determines prices and charges.
 
 - Web uses `@gannet/contract` 1.1.2-rc.4 from the [gannet-core main build at `71e326e`](https://github.com/TogetherWeOwn/gannet-core/actions/runs/50321520619/artifacts/17238624185). Its source tree matches the revision reviewed in gannet-core #15 (`bb53d05`). The pin in `contract/gannet-contract.pin.json` records both commits and the SHA-256 of the tarball inside the artifact.
 - `npm run contract` checks the tarball against the pin and the installed package against the tarball. It also checks every embedded contract file against its `SHA256SUMS`, and the 1.0.0 manifest against the hash reviewed at `b14ab82`. It checks the 1.1.2-rc.2, 1.1.2-rc.1 and 1.1.1 comparison tarballs against their pins and requires every example they ship to be byte-identical in the installed package; only the manifest, the OpenAPI text and the decoder case list may differ.

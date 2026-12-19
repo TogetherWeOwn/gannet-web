@@ -4,7 +4,7 @@
 import { readdirSync, readFileSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 
-const MARKERS = ['/sim/v1/identity/', 'member_removed', 'access_recovered', 'Ana Ortiz', 'Acme Robotics', 'acct_keys', 'evt-keys-', 'gnt_sim_test_keys'];
+const MARKERS = ['/sim/v1/identity/', 'member_removed', 'access_recovered', 'Ana Ortiz', 'Acme Robotics', 'acct_keys', 'evt-keys-', 'gnt_sim_test_keys', 'outside_fixture'];
 const ROOTS = ['.svelte-kit/output', '.svelte-kit/cloudflare'];
 
 const mode = process.argv[2];
