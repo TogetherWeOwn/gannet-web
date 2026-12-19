@@ -24,7 +24,10 @@ export async function serve(env: BillingBindings) {
 		plugins: [
 			{
 				name: 'paired-test-identity', enforce: 'pre',
+				// Only the Cloudflare adapter knows this module. Nothing is bound to this build.
+				resolveId: (id) => (id === 'cloudflare:workers' ? '\0' + id : null),
 				load(id) {
+					if (id === '\0cloudflare:workers') return 'export const env = {};';
 					if (id !== session) return;
 					return `export * from './session.ts?original';
 						export const identity = async () => globalThis.fixtureIdentity;`;
