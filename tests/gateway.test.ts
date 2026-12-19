@@ -154,11 +154,19 @@ test('a damaged dashboard never reaches the receipt list', async () => {
 
 const keys = (...list: string[]) => view({ keys: list });
 const issued = { id: fresh, scope: 'models', token };
+const listed = { ...issued, id: other, token: token.replace(fresh, other) };
 
 test('a key change is confirmed once the refreshed key list shows it', async () => {
 	assert.deepEqual(await actions.issue((await signedIn([view(), keys(fresh, old, other)], respond(issued), {})).event), { issued: { id: fresh, token } });
 	assert.deepEqual(await actions.rotate((await signedIn([view(), keys(fresh, other)], respond(issued), { key: old })).event), { issued: { id: fresh, token } });
 	assert.deepEqual(await actions.revoke((await signedIn([view(), keys(other)], respond({}), { key: old })).event), {});
+});
+
+test('a new key is confirmed for a first key and beside a change made in another tab', async () => {
+	for (const [before, after] of [[[], [fresh]], [[old, other], [fresh, other]]]) {
+		const { event } = await signedIn([keys(...before), keys(...after)], respond(issued), {});
+		assert.deepEqual(await actions.issue(event), { issued: { id: fresh, token } });
+	}
 });
 
 for (const [name, action, after, reply] of [
@@ -170,7 +178,10 @@ for (const [name, action, after, reply] of [
 	['rotate with a reply cut off', 'rotate', [fresh, other], respond(JSON.stringify(issued).slice(0, -30))],
 	['issue with no token', 'issue', [fresh, old, other], respond({ id: fresh, scope: 'models' })],
 	['issue with another scope', 'issue', [fresh, old, other], respond({ ...issued, scope: 'all' })],
-	['issue with an empty reply', 'issue', [fresh, old, other], respond('null')]
+	['issue with an empty reply', 'issue', [fresh, old, other], respond('null')],
+	['issue naming a key already listed, list unchanged', 'issue', [old, other], respond(listed)],
+	['issue naming a key already listed, another key added', 'issue', [fresh, old, other], respond(listed)],
+	['rotate naming a different key already listed', 'rotate', [other], respond(listed)]
 ] as const) {
 	test(`${name}: no confirmation and no key shown`, async () => {
 		const { event, asked } = await signedIn([view(), keys(...after)], reply, { key: old });
@@ -205,6 +216,60 @@ test('command refusals keep the status, code and bytes Core sent', async () => {
 	}
 	const hidden = await send(500, '{"error":"storage","detail":"private diagnostic"}');
 	assert.deepEqual([hidden.status, parseError(await hidden.text()).code], [502, 'gateway_error']);
+});
+
+const lookups = ['/v1/receipts/req-settled', '/v1/receipts?request=.'];
+async function proxied(path: string, status: number, body: string, method = 'GET') {
+	const url = new URL('https://web.example' + path);
+	const env = { GATEWAY: { fetch: async () => new Response(body, { status }) } } as never;
+	const headers = { authorization: 'Bearer synthetic', 'content-type': 'application/json' };
+	const response = await forward(env, new Request(url, { method, headers, body: method === 'POST' ? '{}' : undefined }), url);
+	return [response.status, await response.text()];
+}
+
+test('both receipt lookups keep the status, code and bytes of every refusal Core writes', async () => {
+	for (const path of lookups) for (const [status, code, message] of [
+		[400, 'invalid_request', 'Invalid request key.'], [401, 'unauthenticated', 'Authentication required.'],
+		[404, 'unknown_request', 'Unknown request.'], [403, 'unavailable', 'Receipt unavailable.'],
+		[500, 'unavailable', 'Receipt unavailable.'], [503, 'unavailable', 'Receipt unavailable.']
+	] as const) {
+		const body = JSON.stringify({ code, message });
+		assert.deepEqual(await proxied(path, status, body), [status, body]);
+	}
+});
+
+test('a receipt refusal keeps a known code and never its diagnostics', async () => {
+	const safe = '{"code":"unavailable","message":"Receipt unavailable."}';
+	for (const path of lookups) for (const body of [
+		'{"code":"unavailable","message":"private diagnostic"}',
+		'{"code":"unavailable","message":"Receipt unavailable.","detail":"private diagnostic"}'
+	]) assert.deepEqual(await proxied(path, 500, body), [500, safe]);
+});
+
+for (const [name, status, body] of [
+	['a storage error', 500, '{"error":"storage","detail":"private diagnostic"}'],
+	['an unknown code', 500, '{"code":"storage","message":"private diagnostic"}'],
+	['a code that belongs to another status', 500, '{"code":"unknown_request","message":"private diagnostic"}'],
+	['a code sent twice', 500, '{"code":"private","code":"unavailable","message":"Receipt unavailable."}'],
+	['a refusal cut off', 500, '{"code":"unavailable","message":"private'],
+	['plain text', 503, 'private diagnostic'],
+	['a diagnostic under 404', 404, '{"error":"private diagnostic"}'],
+	['an empty reply', 500, '']
+] as const) {
+	test(`${name} on a receipt lookup becomes the generic gateway error`, async () => {
+		for (const path of lookups) {
+			const [sent, text] = await proxied(path, status, body);
+			assert.deepEqual([sent, parseError(String(text)).code], [502, 'gateway_error']);
+			assert.doesNotMatch(String(text), /private/);
+		}
+	});
+}
+
+test('a receipt refusal on any other route is still the generic gateway error', async () => {
+	for (const [path, method] of [['/v1/chat', 'POST'], ['/v1/requests/req-settled', 'GET'], ['/v1/balance', 'GET']]) {
+		const [status, text] = await proxied(path, 500, '{"code":"unavailable","message":"Receipt unavailable."}', method);
+		assert.deepEqual([status, parseError(String(text)).code], [502, 'gateway_error']);
+	}
 });
 
 test('an interrupted command stream ends in an error, never a complete reply', async () => {

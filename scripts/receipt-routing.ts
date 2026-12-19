@@ -9,6 +9,7 @@ const root = resolve('.svelte-kit/cloudflare/worker');
 const config = JSON.parse(readFileSync('wrangler.jsonc', 'utf8'));
 const [denied] = JSON.parse(fixtures[version]['receipts/req-denied.json']);
 const calls: string[] = [];
+let refused: { status: number; body: string } | undefined;
 const mf = new Miniflare(convertV4MiniflareOptions({
 	host: '127.0.0.1', port: 0, cf: false,
 	workers: [{
@@ -21,6 +22,7 @@ const mf = new Miniflare(convertV4MiniflareOptions({
 			GATEWAY: (req) => {
 				const url = new URL(req.url);
 				calls.push(url.pathname + url.search);
+				if (refused) return new WorkerResponse(refused.body, { status: refused.status });
 				const id = url.searchParams.get('request') ?? decodeURIComponent(url.pathname.slice('/v1/receipts/'.length));
 				if (!id) return WorkerResponse.json({ code: 'invalid_request', message: 'Missing ID' }, { status: 400 });
 				return WorkerResponse.json([{ ...denied, request: id, event: id }]);
@@ -64,6 +66,26 @@ try {
 		const r = await fetch(baseUrl + path, init);
 		assert.deepEqual([r.status, r.headers.get('cache-control'), calls], [status, 'no-store', []]);
 		console.log(JSON.stringify({ path, expected: status, actual: r.status, calls }));
+	}
+	// Both lookups keep Core's receipt refusal. Other failures and routes get the generic error.
+	const unavailable = '{"code":"unavailable","message":"Receipt unavailable."}';
+	const lookups = ['/v1/receipts/ordinary', '/v1/receipts?request=.'];
+	for (const [paths, body, status, code] of [
+		[lookups, unavailable, 500, 'unavailable'],
+		[lookups, unavailable.replace('Receipt unavailable.', 'private diagnostic'), 500, 'unavailable'],
+		[lookups, '{"error":"storage","detail":"private diagnostic"}', 502, 'gateway_error'],
+		[lookups, 'private diagnostic', 502, 'gateway_error'],
+		[['/v1/chat', '/v1/requests/ordinary', '/v1/balance'], unavailable, 502, 'gateway_error']
+	] as const) for (const path of paths) {
+		refused = { status: 500, body };
+		const r = await fetch(baseUrl + path, {
+			method: path === '/v1/chat' ? 'POST' : 'GET', body: path === '/v1/chat' ? '{}' : undefined,
+			headers: { authorization: 'Bearer fixture', 'content-type': 'application/json' }
+		});
+		const text = await r.text();
+		console.log(JSON.stringify({ path, sent: body, status: r.status, text }));
+		assert.deepEqual([r.status, JSON.parse(text).code, r.headers.get('cache-control')], [status, code, 'no-store']);
+		assert.doesNotMatch(text, /private/);
 	}
 } finally {
 	await mf.dispose();
