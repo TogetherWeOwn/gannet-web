@@ -1,7 +1,22 @@
+import { parseError } from '../contract.ts';
 import { refusal } from './text.ts';
 
 export const gatewayOrigin = 'https://gateway.internal';
 export const isIntegration = (env: Cloudflare.Env) => env.GANNET_INTEGRATION === 'synthetic' || !!env.GATEWAY;
+
+const unsafe = () => refusal(502, 'gateway_error', 'Check the request ID before retrying.');
+
+// Core's receipt refusals, written again here so that nothing else in a failed reply gets out.
+const receiptRefusals: Record<number, [code: string, message: string]> = {
+	400: ['invalid_request', 'Invalid request key.'],
+	401: ['unauthenticated', 'Authentication required.'],
+	404: ['unknown_request', 'Unknown request.']
+};
+async function receiptRefusal(response: Response) {
+	const [code, message] = receiptRefusals[response.status] ?? ['unavailable', 'Receipt unavailable.'];
+	const sent = await response.text().then(parseError).catch(() => null);
+	return sent?.code === code ? refusal(response.status, code, message) : unsafe();
+}
 
 // Only bearer operations cross from the command. Neither browser cookies, signed operations,
 // synthetic fault controls nor the gateway's internal response headers cross this boundary.
@@ -31,9 +46,8 @@ export async function forward(env: Cloudflare.Env, request: Request, url: URL) {
 			redirect: 'manual',
 			signal: request.signal
 		});
-		if (response.status >= 500 && ![502, 503].includes(response.status)) {
-			return refusal(502, 'gateway_error', 'Check the request ID before retrying.');
-		}
+		if (!response.ok && pathname.startsWith('/v1/receipts')) return await receiptRefusal(response);
+		if (response.status >= 500 && ![502, 503].includes(response.status)) return unsafe();
 		return new Response(response.body, {
 			status: response.status,
 			headers: { 'content-type': response.headers.get('content-type') ?? 'application/json' }

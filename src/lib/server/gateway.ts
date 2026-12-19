@@ -119,7 +119,7 @@ export async function changeKey(locals: App.Locals, form: FormData, action: Acti
 	if (action !== 'issue' && !member.dashboard.keys.includes(key)) return null;
 	const result = await member.send(`keys/${action}`, action === 'issue' ? {} : { key });
 	if (!result.ok) return null;
-	const { account, user } = member.dashboard;
+	const { account, user, keys: before } = member.dashboard;
 	const refresh = await member.send('dashboard');
 	if (!refresh.ok) return unavailable();
 	member.dashboard = await readDashboard(refresh, account, user);
@@ -128,7 +128,9 @@ export async function changeKey(locals: App.Locals, form: FormData, action: Acti
 	if (action !== 'issue' && keys.includes(key)) return null;
 	if (action === 'revoke') return {};
 	const { id, token, scope } = await exactJson(result).then(object).catch((): Record<string, unknown> => ({}));
-	if (scope !== 'models' || typeof id !== 'string' || !keys.includes(id) || typeof token !== 'string') return null;
+	if (scope !== 'models' || typeof id !== 'string' || typeof token !== 'string') return null;
+	// Rust never reuses an ID, so a key that was already listed is not the new one.
+	if (before.includes(id) || !keys.includes(id)) return null;
 	const prefix = `gnt.${account}.${id}.`;
 	if (!token.startsWith(prefix) || !/^[a-f0-9]{64}$/.test(token.slice(prefix.length))) return null;
 	return { issued: { id, token } };
