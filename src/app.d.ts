@@ -1,3 +1,4 @@
+import type { Membership } from '#lib/server/gateway.ts';
 import type { Access } from '#lib/server/session.ts';
 
 declare global {
@@ -6,6 +7,9 @@ declare global {
 
 	namespace App {
 		interface Locals {
+			integration?: Cloudflare.Env;
+			member?: Membership;
+			unavailable?: boolean;
 			// The session's current authority, re-checked on this request, or null.
 			access: Access | null;
 			// True when this request carried a session that has since ended.

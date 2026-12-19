@@ -1,17 +1,32 @@
+import { env } from 'cloudflare:workers';
+import { isIntegration } from '#lib/server/forward.ts';
+import { resolveTicket } from '#lib/server/gateway.ts';
 import { COOKIE, forget, identity, isPrivate } from '#lib/server/session.ts';
 
 export const handle = async ({ event, resolve }) => {
-	if (__GANNET_TEST_IDENTITY__ && event.url.pathname.startsWith('/sim/v1/identity/')) {
-		return (await import('#lib/server/test/identity.ts')).respond(event.request, event.url.pathname);
+	const { locals, url, cookies, request } = event;
+	const session = cookies.get(COOKIE);
+	if (isIntegration(env)) {
+		locals.integration = env;
+		try {
+			const resolved = session && isPrivate(url.pathname) ? await resolveTicket(env, session) : null;
+			locals.access = resolved?.access ?? null;
+			locals.member = resolved?.current;
+		} catch {
+			locals.access = null;
+			locals.unavailable = true;
+		}
+	} else {
+		if (__GANNET_TEST_IDENTITY__ && url.pathname.startsWith('/sim/v1/identity/')) {
+			return (await import('#lib/server/test/identity.ts')).respond(request, url.pathname);
+		}
+		locals.access = session ? ((await identity())?.resolve(session) ?? null) : null;
 	}
-
-	const session = event.cookies.get(COOKIE);
-	event.locals.access = session ? ((await identity())?.resolve(session) ?? null) : null;
-	event.locals.ended = session !== undefined && event.locals.access === null;
-	if (event.locals.ended) forget(event.cookies);
+	locals.ended = !locals.unavailable && session !== undefined && locals.access === null && isPrivate(url.pathname);
+	if (locals.ended) forget(cookies);
 
 	const response = await resolve(event);
-	if (isPrivate(event.url.pathname)) {
+	if (isPrivate(url.pathname)) {
 		response.headers.set('cache-control', 'no-store');
 		response.headers.append('vary', 'Cookie');
 	}

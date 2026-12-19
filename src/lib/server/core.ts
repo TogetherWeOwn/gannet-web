@@ -1,5 +1,4 @@
-// The simulated gannet-core API serves the exact texts that ship inside @gannet/contract. Until M6 serves the real
-// API, the site reaches them through the generated client, as it will reach the real one.
+// The fixture API serves the exact texts that ship inside @gannet/contract.
 import { fixtures, version } from '@gannet/contract';
 import { parseCatalog, parseReceipts, type Receipt, type Receipts } from '../contract.ts';
 import { KEY_ACCOUNT, KEY_SIM_KEY, keyHistories } from './test/keys.ts';
@@ -52,8 +51,7 @@ if (rust.some((h) => h.account !== FIRST_USE)) throw new Error("Rust's examples 
 const historyOf = (account: string, request: string): History | undefined => ledgers.get(account)?.get(request);
 export const requestsOf = (account: string): string[] => [...(ledgers.get(account)?.keys() ?? [])];
 
-// What the simulated core's ledger holds for one account's request: every event in sequence order. The contract has
-// no per-account listing yet (M1, M6), so this trusted index stands in for the one the real core will publish.
+// Both the fixture index and the signed Rust dashboard identify every event in sequence order.
 export type Manifest = { readonly events: readonly { readonly sequence: number; readonly event: string }[] };
 
 export function manifestOf(account: string, request: string): Manifest | undefined {
