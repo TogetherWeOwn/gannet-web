@@ -71,9 +71,24 @@
 		<a href={page.url.pathname + page.url.search} data-sveltekit-reload>Refresh billing</a>
 	</p>
 	{#if b.review}
+		{@const disputed = b.invoices.filter((i) => i.disputed !== null)}
 		<div role="alert" class="panel alert">
 			<h2>Billing is under review</h2>
-			<p>New spending is paused. Keep the invoice reference for billing support while the payment is reconciled.</p>
+			<p>New spending is paused. Your credit stays on the account, and work in progress can still finish.</p>
+			<dl class="facts" data-testid="review">
+				{#each disputed as invoice (invoice.key)}
+					<dt>Under review on invoice <code>{invoice.key}</code></dt>
+					<dd><Money amount={invoice.disputed!} /></dd>
+				{:else}
+					<dt>Amount under review</dt><dd>Not available. Ask billing support.</dd>
+				{/each}
+				<dt>Spendable now</dt><dd><Money amount="0.000000000000" /></dd>
+			</dl>
+			<p>
+				The payment processor's records do not explain {disputed.length > 1 ? 'these payments' : 'this payment'} yet.
+				Send billing support the invoice reference and ask them to check the records again.
+				Spending resumes after the records settle the payment. Waiting alone does not end the review.
+			</p>
 		</div>
 	{:else if result && 'quote' in result && result.quote && result.purchase && result.key}
 		{@const p = result.purchase}
@@ -156,6 +171,7 @@
 							<td>
 								{invoiceState[invoice.state]}
 								{#if invoice.state === 'paid' && !invoice.settled} · Settlement pending{/if}
+								{#if invoice.state !== 'review' && invoice.disputed !== null} · Under review{/if}
 							</td>
 							<td><Money amount={invoice.due} /></td>
 							<td><Money amount={invoice.grant} /></td>
