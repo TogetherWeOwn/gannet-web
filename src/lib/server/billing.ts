@@ -1,4 +1,5 @@
 import { openapi } from '@gannet/contract';
+import type { Cookies } from '@sveltejs/kit';
 import { seatsFrom, type Amount } from '../contract.ts';
 import { invoiceKind, invoiceState, type Action, type Purchase } from '../billing.ts';
 import {
@@ -13,19 +14,26 @@ const money = (value: unknown) => parseAmount(value, pattern);
 const tier = (value: unknown) => parseTier(value, catalog);
 export const readBilling = createBillingReader(catalog, pattern, invoiceKind, invoiceState);
 
-export async function refusal(response: Response): Promise<string> {
+const declined = 'Billing declined this change. Check your current plan and amounts before you try again.';
+// The account writer and the seat pool answer with these codes before they record anything.
+const refusals = {
+	no_capacity: 'No seats are available. Wait for capacity before starting a new checkout.',
+	resolve_holds: 'Resolve open holds and pending payments before you change plans.',
+	membership_floor: 'Keep enough seats for all active members.',
+	reload_cap: 'Set a monthly cap that covers at least one reload.',
+	billing_conflict: 'The quote or account changed. Refresh billing and request a new quote.',
+	reconcile_first: 'A payment is pending. Check its invoice before making another change.',
+	review_required: 'Contact billing support to review the balance before making this change.',
+	invalid_billing_request: declined,
+	amount_overflow: declined
+};
+
+export async function refusal(response: Response): Promise<{ message: string; recorded: 'no' | 'unknown' }> {
 	const body: unknown = await response.json().catch(() => null);
 	const code = body && typeof body === 'object' && 'error' in body ? body.error : null;
-	switch (code) {
-		case 'no_capacity': return 'No seats are available. Wait for capacity before starting a new checkout.';
-		case 'resolve_holds': return 'Resolve open holds and pending payments before you change plans.';
-		case 'membership_floor': return 'Keep enough seats for all active members.';
-		case 'reload_cap': return 'Set a monthly cap that covers at least one reload.';
-		case 'billing_conflict': return 'The quote or account changed. Refresh billing and request a new quote.';
-		case 'reconcile_first': return 'A payment is pending. Check its invoice before making another change.';
-		case 'review_required': return 'Contact billing support to review the balance before making this change.';
-		default: return 'Billing declined this change. Check your current plan and amounts before you try again.';
-	}
+	return typeof code === 'string' && Object.hasOwn(refusals, code)
+		? { message: refusals[code as keyof typeof refusals], recorded: 'no' }
+		: { message: declined, recorded: 'unknown' };
 }
 
 function field(form: FormData, name: string): string {
@@ -81,6 +89,35 @@ export function command(form: FormData, account: string, by: string): Action {
 		case 'configure': return { op, key, amount: dollars(form, 'amount'), cap: dollars(form, 'cap') };
 		default: return invalid();
 	}
+}
+
+type Checkout = Extract<Action, { op: 'checkout' }>;
+
+// A checkout with no clear answer, kept in the owner's browser. It can only be sent again
+// with the same reference, amounts and revision, so Core records it at most once.
+export function uncertain(cookies: Cookies, account: string, by: string) {
+	const name = 'gannet_checkout_' + encodeURIComponent(account);
+	const options = { path: '/account/billing', httpOnly: true, sameSite: 'lax' } as const;
+	function read(): { action: Checkout; revision: number } | null {
+		try {
+			const form = new FormData();
+			for (const [field, value] of new URLSearchParams(cookies.get(name))) form.append(field, value);
+			const action = command(form, account, by);
+			return action.op === 'checkout' ? { action, revision: revision(form) } : null;
+		} catch {
+			return null;
+		}
+	}
+	return {
+		read,
+		keep({ purchase, ...action }: Checkout, revision: number) {
+			const fields = Object.entries({ account, by, revision, ...purchase, ...action });
+			cookies.set(name, new URLSearchParams(fields.map(([field, value]) => [field, String(value)])).toString(), options);
+		},
+		forget(key: string) {
+			if (read()?.action.key === key) cookies.delete(name, options);
+		}
+	};
 }
 
 export function transport({ platform, locals, url }: { platform?: unknown; locals: App.Locals; url: URL }) {

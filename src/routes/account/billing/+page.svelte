@@ -3,7 +3,7 @@
 	import Money from '#lib/Money.svelte';
 	import Scroll from '#lib/Scroll.svelte';
 	import Unreadable from '#lib/Unreadable.svelte';
-	import { invoiceKind, invoiceState, type Action, type Purchase } from '#lib/billing.ts';
+	import { invoiceKind, invoiceState, type Purchase } from '#lib/billing.ts';
 	import { usd, type TierId } from '#lib/contract.ts';
 	import { time } from '#lib/format.ts';
 	import type { PageProps } from './$types';
@@ -12,10 +12,6 @@
 	const plans = $derived(data.state === 'owner' ? data.plans : []);
 	const price = (tier: TierId) => usd(plans.find((p) => p.id === tier)!.seat_price);
 	const result = $derived(form && 'account' in form && form.account === data.account.id && form.by === data.user.id ? form : null);
-
-	function isCheckout(value: unknown): value is Extract<Action, { op: 'checkout' }> {
-		return value !== null && typeof value === 'object' && 'op' in value && value.op === 'checkout';
-	}
 </script>
 
 <svelte:head><title>Billing · Gannet</title></svelte:head>
@@ -79,13 +75,6 @@
 			<h2>Billing is under review</h2>
 			<p>New spending is paused. Keep the invoice reference for billing support while the payment is reconciled.</p>
 		</div>
-	{:else if result && 'retry' in result && isCheckout(result.retry)}
-		{@const retry = result.retry}
-		<p>
-			Retry the same checkout for {usd(retry.expected_due)} with the same invoice reference.
-			{#if retry.purchase.kind === 'remove_seats'}Future invoice credit {usd(retry.expected_offset)}.{/if}
-		</p>
-		{@render checkout(retry.purchase, retry.expected_due, retry.expected_offset, retry.expected_grant, retry.expected_reclaim, retry.key, result.revision, 'Retry this checkout')}
 	{:else if result && 'quote' in result && result.quote && result.purchase && result.key}
 		{@const p = result.purchase}
 		{@const q = result.quote}
@@ -107,6 +96,14 @@
 			{#if p.kind === 'subscribe'}<p>You pay for the greater of active members and reserved seats.</p>{/if}
 			{@render checkout(p, q.due, q.offset, q.grant, q.reclaim, result.key, result.revision, 'Confirm test checkout')}
 		</section>
+	{:else if data.retry}
+		{@const { action: retry, revision } = data.retry}
+		<p>
+			Retry the same checkout for {usd(retry.expected_due)} with the same invoice reference.
+			{#if retry.purchase.kind === 'remove_seats'}Future invoice credit {usd(retry.expected_offset)}.{/if}
+			<code>{retry.key}</code>
+		</p>
+		{@render checkout(retry.purchase, retry.expected_due, retry.expected_offset, retry.expected_grant, retry.expected_reclaim, retry.key, revision, 'Retry this checkout')}
 	{:else if result && 'accepted' in result}
 		<p class="panel" role="status">
 			{#if result.accepted === 'checkout'}

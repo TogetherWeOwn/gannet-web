@@ -13,7 +13,10 @@ response hides controls and amounts.
 The hosted Boat job runs `npm run check` and `npm test`. Its Node tests use a fake
 binding to verify the HMAC, account, revision and retry key. They refuse a stale
 account, changed owner, invalid amount, duplicate invoice and unknown contract.
-The checkout fault leaves the original key available for reconciliation.
+A checkout with no clear answer keeps its original key, amounts and revision in an
+HTTP-only cookie for the billing page. The owner can refresh and retry it. The cookie
+goes once the invoice appears, the account moves past that revision, or Core says
+that it recorded nothing. Any other refusal, such as an expired grant, keeps it.
 A confirmation returns all four quoted amounts, including the future invoice
 credit for removed seats. A form without one of them is refused before any
 request. If an amount changed, Core refuses the checkout and the owner previews

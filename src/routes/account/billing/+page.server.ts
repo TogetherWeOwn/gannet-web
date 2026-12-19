@@ -1,5 +1,5 @@
 import { fail } from '@sveltejs/kit';
-import { command, plans, readBilling, refusal, revision, transport } from '#lib/server/billing.ts';
+import { command, plans, readBilling, refusal, revision, transport, uncertain } from '#lib/server/billing.ts';
 import type { Action } from '#lib/billing.ts';
 import { error } from '@sveltejs/kit';
 import { ledger, receiptScenario } from '#lib/server/ledger.ts';
@@ -22,7 +22,12 @@ export const load = async (event) => {
 			const response = await call(account.core, user.id, action);
 			if (!response.ok) return unavailable;
 			const billing = readBilling(await response.json(), account.core, action);
-			return { state: 'owner' as const, billing, plans, key: crypto.randomUUID() };
+			const saved = uncertain(event.cookies, account.id, user.id);
+			const last = saved.read();
+			// Core refuses this checkout for good once the account has moved past its revision.
+			const open = last?.revision === billing.revision && !billing.invoices.some((i) => i.key === last.action.key);
+			if (last && !open) saved.forget(last.action.key);
+			return { state: 'owner' as const, billing, plans, key: crypto.randomUUID(), retry: open ? last : null };
 		} catch {
 			return unavailable;
 		}
@@ -50,10 +55,16 @@ export const actions = {
 		} catch {
 			return fail(400, { message: 'Check the account and values. Enter dollars with up to two decimal places and whole seats. To confirm a change, preview it again.' });
 		}
+		const saved = uncertain(event.cookies, account.id, user.id);
 		try {
 			const response = await call(account.core, user.id, action, expected);
 			if (response.status >= 400 && response.status < 500) {
-				return fail(409, { message: await refusal(response) });
+				const { message, recorded } = await refusal(response);
+				if (action.op !== 'checkout') return fail(409, { message });
+				if (recorded === 'no') {
+					saved.forget(action.key);
+					return fail(409, { message });
+				}
 			}
 			if (!response.ok) throw new Error();
 			const current = readBilling(await response.json(), account.core, action);
@@ -66,10 +77,10 @@ export const actions = {
 			if (action.op === 'checkout' && !current.invoices.some((i) => i.key === action.key)) throw new Error();
 			return { account: account.id, by: user.id, accepted: action.op, key: 'key' in action ? action.key : null };
 		} catch {
+			if (action.op === 'checkout') saved.keep(action, expected!);
 			return fail(503, {
 				account: account.id, by: user.id,
 				message: 'The result is unknown. Refresh billing and check the invoice reference before you try again.',
-				retry: action.op === 'checkout' ? action : null, revision: expected,
 				reference: 'key' in action ? action.key : null
 			});
 		}
