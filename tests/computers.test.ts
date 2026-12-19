@@ -72,6 +72,64 @@ test('withhold the entire view on cross-account, stale, duplicate, incomplete or
 	]) await assert.rejects(computerView(damaged, core));
 });
 
+const kept = 'machine2';
+const snapshot = { id: 'snap', name: 'build_1', size: 'default', expires: 0, paid: false };
+const create = { request: 'one', action: { op: 'create', size: 'default', max_fee: '0.000000000000', seconds: 3600 } } as const;
+const stop = { request: 'two', action: { op: 'stop', source: 'one' } } as const;
+const remove = { request: 'two', action: { op: 'remove', source: kept } } as const;
+const save = { request: 'snap', action: { op: 'snapshot', source: kept, name: 'build_1', max_fee: '0.000000000000' } } as const;
+const discard = { request: 'two', action: { op: 'delete_snapshot', source: 'snap' } } as const;
+const removed = (view: ReturnType<typeof fixtureView>) => ({ ...view, runs: view.runs.map(r => r.id === kept ? { ...r, state: 'removed' } : r) });
+
+async function act(input: Parameters<typeof computers>[2], view: object) {
+	const service = { fetch: async () => Response.json({ ...view, user: users.ana }) };
+	return (await computers({ env: { GATEWAY: service, GANNET_COMPUTER_KEYS: JSON.stringify([binding]) } }, owner, input)).state;
+}
+
+for (const [name, input, done, stale] of [
+	['create', create, fixtureView('one'), fixtureView()],
+	['stop', stop, fixtureView('one', true), fixtureView('one')],
+	['stop of a missing job', stop, fixtureView('one', true), fixtureView()],
+	['remove', remove, removed(fixtureView()), fixtureView()],
+	['snapshot', save, { ...fixtureView(), snapshots: [snapshot] }, fixtureView()],
+	['delete snapshot', discard, fixtureView(), { ...fixtureView(), snapshots: [snapshot] }]
+] as const) {
+	test(`${name}: a valid view without the change is not a confirmation`, async () => {
+		assert.equal(await act(input, done), 'ready');
+		assert.equal(await act(undefined, stale), 'ready', 'the same view is a valid status read');
+		assert.equal(await act(input, stale), 'unknown');
+	});
+}
+
+test('a renewal needs its own receipt, not just the snapshot', async () => {
+	const { readFileSync } = await import('node:fs');
+	const receipts = JSON.parse(readFileSync(new URL('./support/paid-computers.json', import.meta.url), 'utf8')).snapshot_day;
+	const [{ request }] = receipts;
+	const view = { ...fixtureView(), snapshots: [{ ...snapshot, paid: true }] };
+	const paid = { ...view, storage: [{ id: request, snapshot: 'snap', fee: '0.080000000000', receipts: receipts.map((r: object) => ({ ...r, account: core })) }] };
+	const renew = { request, action: { op: 'renew', source: 'snap', max_fee: '0.080000000000' } } as const;
+	assert.equal(await act(renew, paid), 'ready');
+	assert.equal(await act(renew, view), 'unknown');
+});
+
+test('fees compare by value, so padding the contract allows is not damage', async () => {
+	const view = fixtureView();
+	const padded = { ...view, runs: view.runs.map(r => ({ ...r, fee: '00' + r.fee })) };
+	const result = await computerView(JSON.stringify(padded), core);
+	assert.deepEqual(result.runs.map(r => r.fee), ['000.000000000000', '000.000000000000']);
+	const { readFileSync } = await import('node:fs');
+	const { start, snapshot_day } = JSON.parse(readFileSync(new URL('./support/paid-computers.json', import.meta.url), 'utf8'));
+	const reply = (startFee: string, dayFee: string) => computerView(JSON.stringify({
+		...view, account: start[0].account,
+		runs: [{ ...view.runs[0], id: start[0].request, start: 0, stop: 1, fee: startFee, receipts: start }],
+		storage: [{ id: snapshot_day[0].request, snapshot: 'extra', fee: dayFee, receipts: snapshot_day }]
+	}), start[0].account);
+	await reply('0.150000000000', '0.080000000000');
+	await reply('000.150000000000', '000.080000000000');
+	await assert.rejects(reply('0.150000000001', '0.080000000000'));
+	await assert.rejects(reply('0.150000000000', '000.080000000001'));
+});
+
 test('unknown job states and mismatched receipts withhold the entire service reply', async () => {
 	for (const state of ['future', 'constructor', '__proto__', null, 2, 'kept', 'removed', 'refused', 'pending']) {
 		const view = fixtureView('active');
