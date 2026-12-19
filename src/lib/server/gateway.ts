@@ -1,5 +1,5 @@
 import { error } from '@sveltejs/kit';
-import { computerFee } from '../computer-fee.ts';
+import { verifyComputerFees } from '../computer-fee.ts';
 import { createClient, type Balance, type Receipts } from '../contract.ts';
 import { gatewayOrigin } from './forward.ts';
 import type { Access, Account, Role } from './session.ts';
@@ -119,6 +119,6 @@ export async function history(member: Membership, request: string): Promise<Rece
 	const receipts = await client.listReceipts(request);
 	if (receipts.length !== expected.events.length || receipts.some((r, i) => r.account !== account
 		|| r.sequence !== expected.events[i].sequence || r.event !== expected.events[i].event)) return unavailable();
-	receipts.forEach(computerFee);
+	await verifyComputerFees(receipts);
 	return receipts;
 }

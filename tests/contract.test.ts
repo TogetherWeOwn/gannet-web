@@ -213,7 +213,7 @@ test('usd formats Rust strings without converting them to numbers', () => {
 	assert.equal(usd('9223372.036854775807'), '$9,223,372.036854775807');
 });
 
-test('no money arithmetic in the site: the only numeric conversion is the seat count', () => {
+test('only seat parsing and exact machine receipt comparisons convert strings to numbers', () => {
 	const walk = (d: string): string[] =>
 		readdirSync(d, { withFileTypes: true }).flatMap((e) => (e.isDirectory() ? walk(`${d}/${e.name}`) : [`${d}/${e.name}`]));
 	const conversions = walk('src')
@@ -224,7 +224,10 @@ test('no money arithmetic in the site: the only numeric conversion is the seat c
 				.map((line, i) => [`${f}:${i + 1}`, line.trim()] as const)
 				.filter(([, line]) => /\b(parseFloat|parseInt|Number|BigInt|Math)\s*[.(]/.test(line) && !/Number\.isSafeInteger/.test(line))
 		);
-	assert.deepEqual(conversions, [['src/lib/contract.ts:21', 'const seats = Number(text);']]);
+	assert.deepEqual(conversions, [
+		['src/lib/computer-fee.ts:8', "const units = (amount: Amount) => BigInt(amount.replace('.', ''));"],
+		['src/lib/contract.ts:21', 'const seats = Number(text);']
+	]);
 });
 
 test('the prior catalog and every single receipt still match the current examples', () => {
