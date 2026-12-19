@@ -1,8 +1,6 @@
-// One account's receipts and balance, read through the same generated client as first use. Rust sends every
-// amount. A reply counts only when it is exactly the history the core's ledger holds for that request: the same
-// request, the same account, every event in sequence order, nothing omitted, duplicated or added. The balance
-// is the newest receipt's, and only when every required history checks out; otherwise there is no balance, and
-// receipts from histories that failed are never shown.
+// Only show a balance after verifying every history in the account snapshot.
+// The gateway supplies the current balance directly. Fixture mode uses the latest event.
+import { history, type Membership } from './gateway.ts';
 import type { Balance, Client, Receipt, Receipts } from '../contract.ts';
 import { api, check, settle, type Checked } from './api.ts';
 import { manifestOf, receiptFault, requestsOf } from './core.ts';
@@ -52,7 +50,14 @@ export async function readHistory(client: Client, account: string, request: stri
 	return check(result, (h) => mismatch(account, request, h));
 }
 
-export async function ledger(event: Parameters<typeof api>[0], account: string | null, simulate?: string): Promise<Ledger> {
+type Event = Parameters<typeof api>[0] & { locals: App.Locals };
+
+export async function ledger(event: Event, account: string | null, simulate?: string): Promise<Ledger> {
+	if (event.locals.integration) {
+		const member = event.locals.member;
+		if (!member || member.dashboard.account !== account) throw Error('Account unavailable');
+		return overview(member);
+	}
 	if (account === null) return { state: 'complete', receipts: [], balance: null };
 	const client = api(event, { simulate, account });
 	const required = requestsOf(account);
@@ -68,6 +73,21 @@ export async function ledger(event: Parameters<typeof api>[0], account: string |
 	const failures = read.flatMap((r): Failure[] => (r.failure ? [{ request: r.request, ...r.failure }] : []));
 	if (failures.length) return { state: 'incomplete', required: required.length, receipts, failures };
 	return { state: 'complete', receipts, balance: receipts[0]?.balance ?? null };
+}
+
+// Read exactly the histories in the Rust snapshot. A concurrent settlement can invalidate
+// the manifest. Withhold the balance and let a fresh read take a new snapshot.
+async function overview(member: Membership): Promise<Ledger> {
+	const { requests, balance } = member.dashboard;
+	const receipts: Receipt[] = [];
+	const failures: Failure[] = [];
+	for (const { request } of requests) {
+		const latest = (await history(member, request).catch(() => null))?.at(-1);
+		if (latest) receipts.push(latest);
+		else failures.push({ request, problem: 'mismatch', detail: 'Receipt unavailable. Refresh to check again.' });
+	}
+	if (failures.length) return { state: 'incomplete', required: requests.length, receipts, failures };
+	return { state: 'complete', receipts, balance };
 }
 
 // A page's `?sim=` receipt scenario, passed on as `Gannet-Simulate` only when it names one for this account.

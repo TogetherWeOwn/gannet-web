@@ -19,7 +19,7 @@
 		"contract": "node scripts/contract.ts check",
 		"test:contract": "node --test --experimental-test-module-mocks tests/*.test.ts",
 		"test:e2e": "playwright test",
-		"test": "npm run contract && npm run test:contract && npm run build && node scripts/test-routes.ts excluded && npm run build:test && node scripts/test-routes.ts included && npm run test:e2e"
+		"test": "npm run contract && npm run test:contract && npm run build && node scripts/test-routes.ts excluded && node scripts/receipt-routing.ts && npm run build:test && node scripts/test-routes.ts included && npm run test:e2e"
 	},
 	"devDependencies": {
 		"@axe-core/playwright": "4.14.1",
@@ -27,6 +27,9 @@
 		"@sveltejs/adapter-cloudflare": "9.0.1",
 		"@sveltejs/kit": "3.5.0",
 		"@sveltejs/vite-plugin-svelte": "7.3.3",
+		"esbuild": "0.28.2",
+		"miniflare": "5.20261210.1",
+		"playwright": "1.65.2",
 		"playwright-core": "1.65.2",
 		"svelte": "5.60.2",
 		"svelte-check": "4.7.9",

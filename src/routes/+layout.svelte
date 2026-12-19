@@ -25,13 +25,18 @@
 		</ul>
 	</nav>
 	<p class="synthetic" data-testid="synthetic-banner">
-		<strong>Simulation.</strong> Prices, limits, quotes and receipts are gannet-core's examples from
-		<code>@gannet/contract {data.contract.version}</code> built at <code>{data.contract.commit.slice(0, 7)}</code>{#if !data.contract.reviewed}, an
-			<strong>unreviewed candidate</strong>{#if data.contract.pullRequests.length}{' '}(gannet-core PRs {data.contract.pullRequests.map((n) => `#${n}`).join(' and ')}){/if}{/if}.
-		Capacity and API replies are simulated. Nothing is on sale and no model is called.
+		{#if data.integrated}
+			<strong>Private gateway.</strong> The Rust ledger records each request against test credit.
+			Suppliers and capacity are simulated. No live charges or sales.
+		{:else}
+			<strong>Simulation.</strong> Prices, limits, quotes and receipts are gannet-core's examples from
+			<code>@gannet/contract {data.contract.version}</code> built at <code>{data.contract.commit.slice(0, 7)}</code>{#if !data.contract.reviewed}, an
+				<strong>unreviewed candidate</strong>{#if data.contract.pullRequests.length}{' '}(gannet-core PRs {data.contract.pullRequests.map((n) => `#${n}`).join(' and ')}){/if}{/if}.
+			Capacity and API replies are simulated. Nothing is on sale and no model is called.
+		{/if}
 	</p>
 </header>
-<main id="main" tabindex="-1">
+<main id="main" tabindex="-1" class:integrated={data.integrated}>
 	{#if navigating.to}
 		<p role="status" class="panel loading" data-testid="loading">Loading {navigating.to.url.pathname}…</p>
 	{/if}
@@ -57,6 +62,9 @@
 		}
 		body {
 			margin: 0;
+		}
+		main.integrated {
+			overflow-wrap: anywhere;
 		}
 		a {
 			color: var(--accent);
@@ -142,6 +150,14 @@
 		}
 		dl.facts dd {
 			margin: 0;
+		}
+		@media (max-width: 32rem) {
+			.integrated dl.facts {
+				grid-template-columns: minmax(0, 1fr);
+			}
+			.integrated dl.facts dd {
+				margin-bottom: 0.5rem;
+			}
 		}
 		button,
 		select,
