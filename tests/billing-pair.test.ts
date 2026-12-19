@@ -37,7 +37,7 @@ test('the paired driver uses the owner form, binds the quote and retries one ref
 	const quote = { bill: amount, due: amount, grant: '204.000000000000', offset: zero, reclaim: zero };
 	const key = crypto.randomUUID();
 	const checkout = {
-		op: 'checkout' as const, purchase, key, expected_due: quote.due,
+		op: 'checkout' as const, purchase, key, expected_due: quote.due, expected_offset: quote.offset,
 		expected_grant: quote.grant, expected_reclaim: quote.reclaim
 	};
 	const requests: unknown[] = [];

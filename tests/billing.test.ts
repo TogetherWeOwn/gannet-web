@@ -14,6 +14,10 @@ const digest = createHash('sha256').update(ticket).digest('hex');
 const grant = { user: user.id, expires: Date.now() + 60_000, accounts: [{ id: account.core, generation: '7' }] };
 const testKey = 'synthetic-only-billing-test-vector';
 const view = { ...upgrade, quote: null };
+const confirmed = {
+	expected_due: upgrade.quote.due, expected_offset: upgrade.quote.offset,
+	expected_grant: upgrade.quote.grant, expected_reclaim: upgrade.quote.reclaim
+};
 const url = new URL('https://web.example/account/billing');
 
 function page(reply: (request: Request) => Promise<Response>, fields: Record<string, string> = {}, role = 'owner', entry = grant) {
@@ -39,14 +43,12 @@ test('private owner POST signs the exact body, path, caller and account with a n
 		assert.equal(request.headers.get('x-gannet-signature'), createHmac('sha256', testKey).update(message).digest('hex'));
 		assert.deepEqual(JSON.parse(body), {
 			by: user.id, generation: '7', expected_revision: 2,
-			action: { op: 'checkout', key, purchase: { kind: 'upgrade', tier: 'usd100' },
-				expected_due: upgrade.quote.due, expected_grant: upgrade.quote.grant, expected_reclaim: upgrade.quote.reclaim }
+			action: { op: 'checkout', key, purchase: { kind: 'upgrade', tier: 'usd100' }, ...confirmed }
 		});
 		return Response.json({ ...view, invoices: [{ ...upgrade.invoices[0], key, kind: 'upgrade', state: 'pending',
 			due: upgrade.quote.due, grant: '0.000000000000', settled: false }] });
 	};
-	const fields = { op: 'checkout', kind: 'upgrade', tier: 'usd100', key, revision: '2',
-		expected_due: upgrade.quote.due, expected_grant: upgrade.quote.grant, expected_reclaim: upgrade.quote.reclaim };
+	const fields = { op: 'checkout', kind: 'upgrade', tier: 'usd100', key, revision: '2', ...confirmed };
 	for (let i = 0; i < 2; i++) {
 		const result = await actions.default(page(reply, fields));
 		assert.deepEqual(result, { accepted: 'checkout', key, account: account.id, by: user.id });
@@ -98,13 +100,39 @@ test('malformed, incomplete and foreign replies hide balances, invoice IDs and c
 	assert.equal(JSON.stringify(safe).includes(testKey), false);
 });
 
-test('one quote binds grant, reclaim and due. An unknown checkout keeps its original reference', async () => {
+test('a confirmation missing any quoted amount is refused before it is sent', async () => {
+	let calls = 0;
+	const send = async () => { calls++; return Response.json(view); };
+	for (const name of Object.keys(confirmed)) {
+		const { [name as keyof typeof confirmed]: _, ...rest } = confirmed;
+		const result = await actions.default(page(send, { op: 'checkout', kind: 'remove_seats', seats: '1', key, revision: '2', ...rest }));
+		assert.ok('status' in result && result.status === 400);
+		assert.match(result.data.message, /preview it again/);
+	}
+	assert.equal(calls, 0);
+});
+
+test('a credit that fell after the quote asks for a new quote and offers no retry', async () => {
+	let sent: unknown;
+	const reply = async (request: Request) => {
+		sent = await request.json();
+		return Response.json({ error: 'billing_conflict' }, { status: 409 });
+	};
+	const amounts = { expected_due: '0.000000000000', expected_offset: '50.010000000000',
+		expected_grant: '0.000000000000', expected_reclaim: '52.520000000000' };
+	const result = await actions.default(page(reply, { op: 'checkout', kind: 'remove_seats', seats: '1', key, revision: '2', ...amounts }));
+	assert.deepEqual(sent, { by: user.id, generation: '7', expected_revision: 2,
+		action: { op: 'checkout', key, purchase: { kind: 'remove_seats', seats: 1 }, ...amounts } });
+	assert.ok('status' in result && result.status === 409);
+	assert.deepEqual(result.data, { message: 'The quote or account changed. Refresh billing and request a new quote.' });
+});
+
+test('one quote binds every amount. An unknown checkout keeps its original reference', async () => {
 	const result = await actions.default(page(async () => Response.json(upgrade), { op: 'quote', kind: 'upgrade', tier: 'usd100' }));
 	assert.ok('quote' in result && result.quote);
 	assert.deepEqual(result.quote, upgrade.quote);
 	const unknown = await actions.default(page(async () => { throw new Error(testKey); }, {
-		op: 'checkout', kind: 'upgrade', tier: 'usd100', revision: '2', key,
-		expected_due: upgrade.quote.due, expected_grant: upgrade.quote.grant, expected_reclaim: upgrade.quote.reclaim
+		op: 'checkout', kind: 'upgrade', tier: 'usd100', revision: '2', key, ...confirmed
 	}));
 	assert.ok('status' in unknown && unknown.status === 503 && 'reference' in unknown.data);
 	assert.equal(unknown.data.reference, key);
