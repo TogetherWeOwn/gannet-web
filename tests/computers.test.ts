@@ -37,6 +37,18 @@ test('signed-in account, user and scoped key must all match before dispatch', as
 	assert.doesNotMatch(JSON.stringify(result), /gnt\.|redact|supplier_secret/);
 });
 
+test('computer reads and writes never follow a redirect with the machine key', async () => {
+	const requests: Request[] = [];
+	const service = { fetch: async (req: Request) => {
+		requests.push(req);
+		return Response.redirect('https://outside.invalid/', 307);
+	} };
+	const platform = { env: { GATEWAY: service, GANNET_COMPUTER_KEYS: JSON.stringify([binding]) } };
+	assert.deepEqual(await computers(platform, owner), { state: 'unknown' });
+	assert.deepEqual(await computers(platform, owner, { request: 'stop', action: { op: 'stop', source: 'one' } }), { state: 'unknown' });
+	assert.deepEqual(requests.map(r => [r.method, r.redirect]), [['GET', 'manual'], ['POST', 'manual']]);
+});
+
 test('withhold the entire view on cross-account, stale, duplicate, incomplete or damaged data', async () => {
 	const text = JSON.stringify(fixtureView('job', true));
 	const member = await computerView(text, core, 'member');
