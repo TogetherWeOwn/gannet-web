@@ -111,9 +111,9 @@ async function compare(c: Scenario, stage: string, { paid, topup = false, pendin
 	assert.equal(v.invoices.length, orders.length);
 	assert.equal(await page.locator('tbody tr').count(), orders.length);
 	for (const { key, row } of orders) {
-		const invoice = v.invoices.find(i => i.key === key);
+		const invoice: (typeof v.invoices)[number] | undefined = v.invoices.find(i => i.key === key);
 		const credited = row.tier ? paid : topup;
-		const settled = credited && !(pending && row === orders.at(-1).row);
+		const settled = credited && !(pending && row === orders.at(-1)?.row);
 		assert(invoice);
 		assert.deepEqual([invoice.state, invoice.settled, invoice.due, invoice.grant, invoice.refund],
 			[credited ? 'paid' : 'pending', settled, usd(row.cents), usd(credited ? row.grant : 0), usd(0)]);
