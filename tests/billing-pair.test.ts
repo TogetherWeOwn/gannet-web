@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { createHash, randomBytes } from 'node:crypto';
+import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import { makeOwner } from './support/billing-owner.ts';
 import view from './support/billing.json' with { type: 'json' };
@@ -10,6 +11,16 @@ const ticket = randomBytes(32).toString('hex');
 const digest = createHash('sha256').update(ticket).digest('hex');
 const session = ticket + '.' + account;
 const zero = '0.000000000000';
+
+test('the private integration routes owner billing to the membership gateway', () => {
+	const config = JSON.parse(readFileSync(new URL('../wrangler.jsonc', import.meta.url), 'utf8'));
+	const { services, workers_dev, preview_urls } = config.env.integration;
+	const targets = new Map<string, string>();
+	for (const { binding, service } of services) targets.set(binding, service);
+	assert.deepEqual([workers_dev, preview_urls], [false, false]);
+	assert.equal(targets.get('GATEWAY'), 'gannet-gateway-integration');
+	assert.equal(targets.get('GANNET_BILLING'), targets.get('GATEWAY'));
+});
 
 function owner(fetch: (request: Request) => Promise<Response>, selected = session) {
 	const grant = { user: by, expires: Date.now() + 60_000, accounts: [{ id: account, generation: '0' }] };

@@ -40,6 +40,7 @@ export async function runtime() {
 	const persist = mkdtempSync(join(tmpdir(), 'gannet-m6-'));
 	const systemKey = random();
 	const webKey = random();
+	const billingKey = random();
 	const directory: Record<string, object> = {};
 	const ticket = (user: string, ...accounts: string[]) => {
 		const value = random();
@@ -61,6 +62,8 @@ export async function runtime() {
 	const worker = join(built, 'worker');
 	const settings = JSON.parse(readFileSync('wrangler.jsonc', 'utf8'));
 	const { services, vars } = settings.env.integration;
+	const bindings: Record<string, string> = {};
+	for (const { binding, service } of services) bindings[binding] = service;
 	function options(connected: boolean) {
 		return convertV4MiniflareOptions({
 			host: '127.0.0.1', port: 0, cf: false, resourcePersistencePath: persist,
@@ -69,12 +72,12 @@ export async function runtime() {
 				modulesRoot: worker,
 				modules: ['index.js', ...readdirSync(worker, { recursive: true, encoding: 'utf8' }).filter((f) => f.endsWith('.js') && f !== 'index.js')]
 					.map((file) => ({ type: 'ESModule', path: join(worker, file) })),
-				bindings: { ...vars, WEB_KEY: webKey, GANNET_ACCESS: JSON.stringify(directory) },
-				serviceBindings: connected ? { [services[0].binding]: services[0].service } : {},
+				bindings: { ...vars, WEB_KEY: webKey, GANNET_BILLING_KEY: billingKey, GANNET_ACCESS: JSON.stringify(directory) },
+				serviceBindings: connected ? bindings : {},
 				assets: { directory: join(built, 'client'), binding: 'ASSETS', routerConfig: { has_user_worker: true } },
 				outboundService: () => { throw new Error('Unexpected Web egress'); }
 			}, {
-				name: services[0].service, compatibilityDate: settings.compatibility_date,
+				name: bindings.GATEWAY, compatibilityDate: settings.compatibility_date,
 				modulesRoot: join(gateway, 'build'),
 				modules: [
 					{ type: 'ESModule', path: join(gateway, 'build/index.js') },
@@ -82,7 +85,8 @@ export async function runtime() {
 				],
 				durableObjects: { ACCOUNT: { className: 'Account', useSQLite: true }, CAPACITY: { className: 'Capacity', useSQLite: true } },
 				bindings: {
-					SYSTEM_KEY: systemKey, WEB_KEY: webKey, GANNET_MODE: 'synthetic', ROUTES: JSON.stringify(routes),
+					SYSTEM_KEY: systemKey, WEB_KEY: webKey, BILLING_OWNER_KEY: billingKey,
+					GANNET_MODE: 'synthetic', ROUTES: JSON.stringify(routes),
 					LEASE_MS: '5000', RENEW_MS: '1000', KEEPALIVE_MS: '1000', FIRST_BYTE_TIMEOUT_MS: '1500', SUPPLY_RETRY_MS: '30000'
 				},
 			}]
@@ -101,7 +105,7 @@ export async function runtime() {
 		const body = JSON.stringify(data);
 		const message = ['gannet-system-v1', 'POST', target, account, at, nonce, hash(body)].join('\n');
 		const signature = createHmac('sha256', systemKey).update(message).digest('hex');
-		const core = await mf.getWorker(services[0].service);
+		const core = await mf.getWorker(bindings.GATEWAY);
 		const r = await core.fetch('https://gateway.internal' + target, {
 			method: 'POST', body,
 			headers: { 'x-gannet-account': account, 'x-gannet-nonce': nonce, 'x-gannet-time': at, 'x-gannet-signature': signature }
@@ -155,7 +159,7 @@ export async function runtime() {
 				purchased: member ? 2 : 1, burst_enabled: false, burst_cap: '0.000000000000'
 			});
 		}
-		return { base, tickets, system, stored, provider, close, reconnect, core: () => mf.getWorker(services[0].service) };
+		return { base, tickets, system, stored, provider, close, reconnect, core: () => mf.getWorker(bindings.GATEWAY) };
 	} catch (e) {
 		await close();
 		throw e;

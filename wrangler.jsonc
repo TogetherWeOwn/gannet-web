@@ -9,7 +9,10 @@
 			"workers_dev": false,
 			"preview_urls": false,
 			"vars": { "GANNET_INTEGRATION": "synthetic" },
-			"services": [{ "binding": "GATEWAY", "service": "gannet-gateway-integration" }]
+			"services": [
+				{ "binding": "GATEWAY", "service": "gannet-gateway-integration" },
+				{ "binding": "GANNET_BILLING", "service": "gannet-gateway-integration" }
+			]
 		}
 	}
 }
