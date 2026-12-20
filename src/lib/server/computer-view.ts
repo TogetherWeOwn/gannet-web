@@ -59,7 +59,11 @@ function runState(value: unknown): RunState {
 
 export const DAY = 86400;
 const LONGEST_JOB = 7 * DAY;
-const MOST_STEPS = 60000000;
+const MOST_STEPS = 240000000;
+// The numbers that the boxes of one search may hold together, and that one box may hold. Checking a box's history
+// takes about 100 bytes for each of its numbers, so a search fits in 64 MB, half of a Worker's memory.
+const MOST_CELLS = 4000000;
+const MOST_BOX = 250000;
 
 const distinct = (values: unknown[]) => new Set(values).size === values.length;
 
@@ -162,8 +166,11 @@ export function fitsTimeline({ complete, as_of, runs, storage, snapshots }: Omit
 
 	// Core takes no command after the first job still open here has run out. That holds for a visible command, an
 	// unseen day, and the moment Core noted a missing answer, because it ends every overdue job then too.
-	const obeys = events.map((_, i) => events.slice(i).reduce((time, e) => (e.lastCommand < time ? e.lastCommand : time), as_of));
-	const asked = events.map(e => (e.answers ? events.findIndex(other => other.notes === e.answers) : -1));
+	const obeys = events.map(e => e.lastCommand);
+	for (let i = events.length - 2; i >= 0; i--) if (obeys[i + 1] < obeys[i]) obeys[i] = obeys[i + 1];
+	const noted = new Map<string, number>();
+	for (const [i, { notes }] of events.entries()) if (notes && !noted.has(notes)) noted.set(notes, i);
+	const asked = events.map(e => noted.get(e.answers) ?? -1);
 
 	const latest = events.map(e => e.latest);
 	const limit = (event: number, time: number) => { if (time < latest[event]) latest[event] = time; };
@@ -175,7 +182,12 @@ export function fitsTimeline({ complete, as_of, runs, storage, snapshots }: Omit
 	if (use?.before !== undefined) limit(used, use.before - 1);
 
 	// Core pays a snapshot for one day from its purchase. A renewal adds a day, only during the last paid one.
-	const lives = [...new Set(storage.map(d => d.snapshot))].map((id, i) => {
+	// Snapshots go in ledger order, so the order of the rows can't change the search.
+	const ids = [...new Set(storage.toSorted((a, b) => opened(a) - opened(b)).map(d => d.snapshot))];
+	// A box of the search below holds at most this many numbers. A view too big for one stays unproved.
+	const cells = 2 * (ids.length + 1) * (events.length + ids.length);
+	if (cells > MOST_BOX) return false;
+	const lives = ids.map((id, i) => {
 		const end = snapshots.find(s => s.id === id)?.expires;
 		const bought = events.findIndex(e => e.opens === id);
 		const renews = events.map((e, i) => (e.snapshot === id && i !== bought ? 1 : 0));
@@ -186,10 +198,12 @@ export function fitsTimeline({ complete, as_of, runs, storage, snapshots }: Omit
 				&& opened(r) < opened(first) && !(r.takenBy && r.takenBy < opened(first)));
 			limit(bought, latestOf(0, ...sources.map(r => (r.stop ?? as_of) + DAY)) - 1);
 		}
+		// The visible paid days before each event, and the last event that its paid time must reach.
+		const shown = [0];
+		for (const e of events) shown.push(shown[shown.length - 1] + (e.snapshot === id ? 1 : 0));
+		shown.pop();
 		return {
-			end, bought, renews, purchase: events.length + i,
-			// The visible paid days before each event, and the last event that its paid time must reach.
-			shown: events.map((_, i) => events.slice(0, i).filter(e => e.snapshot === id).length),
+			end, bought, renews, purchase: events.length + i, shown,
 			last: end !== undefined ? events.length - 1 : latestOf(renews.lastIndexOf(1), use?.snapshot === id ? used : -1)
 		};
 	});
@@ -199,7 +213,9 @@ export function fitsTimeline({ complete, as_of, runs, storage, snapshots }: Omit
 	type Box = { low: number[]; high: number[]; least: number[][]; most: number[][] };
 	// If a history needs fewer or more unseen days of this life before this event, they are on two sides of count.
 	type Cut = { life: number; event: number; count: number };
-	let steps = 0;
+	// Every loop below counts its work here, and every copy the cells it makes. Long loops stop past the budget.
+	let steps = (lives.length + 2) * events.length;
+	let budget = MOST_STEPS;
 	// With the counts fixed, each round settles one more step between a purchase and an event. After this many,
 	// the times only push each other on.
 	const ROUNDS = 2 * lives.length + 3;
@@ -211,10 +227,12 @@ export function fitsTimeline({ complete, as_of, runs, storage, snapshots }: Omit
 	// So note how many could be sold between the first event after one gap and the last event before another.
 	// Skip those that the known times allow anyway.
 	const spans: { from: number; to: number; days: number }[] = [];
-	const soonest = events.map((_, i) => latestOf(0, ...events.slice(0, i + 1).map(e => e.earliest)));
+	const soonest = events.map(e => latestOf(0, e.earliest));
+	for (const i of events.keys()) if (soonest[i - 1] > soonest[i]) soonest[i] = soonest[i - 1];
 	for (const from of events.keys()) {
 		if (from && !room[from]) continue;
 		for (let to = from, days = 0; to < events.length && days * DAY < latest[to] - soonest[from]; days += room[++to] ?? 0) {
+			if (++steps > MOST_STEPS || spans.length * 4 > MOST_CELLS) return false;
 			if ((to + 1 === events.length || room[to + 1]) && (days + 1) * DAY <= latest[to] - soonest[from]) spans.push({ from, to, days });
 		}
 	}
@@ -233,7 +251,7 @@ export function fitsTimeline({ complete, as_of, runs, storage, snapshots }: Omit
 			steps += lives.length * (events.length + spans.length);
 			changed = false;
 			// These limits only save work, so they needn't be the tightest.
-			if (++round > ROUNDS) return true;
+			if (++round > ROUNDS || steps > budget) return true;
 			for (const [i, { later }] of events.entries()) {
 				if (i) raise(low, i, low[i - 1]);
 				if (asked[i] >= 0) raise(low, i, low[asked[i]] + later);
@@ -295,27 +313,39 @@ export function fitsTimeline({ complete, as_of, runs, storage, snapshots }: Omit
 	}
 
 	// Finds a gap for every unseen day that this box can't do without, and returns how many of each snapshot's
-	// come before each event. The day that has to come first goes first, so if this finds no room, there is none.
+	// come before each event. People tend to renew late in a paid day, so each day goes as late as it can. The day
+	// that has to come last goes last, so if this finds no room, there is none.
 	function place({ low, least, most }: Box) {
 		const open = room.map((days, gap) => ((low[gap - 1] ?? 0) <= obeys[gap] ? days : 0));
-		const days = lives.flatMap(({ purchase, shown, last }, life) => Array.from({ length: least[life][last] ?? 0 }, (_, n) => {
-			const gaps = [...events.keys()].filter(gap => open[gap] >= 1 && most[life][gap] > n && (least[life][gap - 1] ?? 0) <= n
-				&& low[purchase] + sold(shown[gap] + n + 1) <= obeys[gap]);
-			return { life, from: gaps[0], to: gaps[gaps.length - 1], starts: low[purchase] + sold(shown[gaps[0]] + n + 1) };
-		}));
-		if (days.some(d => d.from === undefined)) return;
-		days.sort((a, b) => a.to - b.to || a.starts - b.starts);
+		const days: { life: number; from: number; to: number; starts: number }[] = [];
+		for (const [life, { purchase, shown, last }] of lives.entries()) {
+			for (let n = 0; n < (least[life][last] ?? 0); n++) {
+				if ((steps += events.length) > budget) return;
+				let from = -1, to = -1;
+				for (const gap of events.keys()) {
+					if (open[gap] < 1 || most[life][gap] <= n || (least[life][gap - 1] ?? 0) > n || low[purchase] + sold(shown[gap] + n + 1) > obeys[gap]) continue;
+					if (from < 0) from = gap;
+					to = gap;
+				}
+				if (from < 0) return;
+				days.push({ life, from, to, starts: low[purchase] + sold(shown[from] + n + 1) });
+			}
+		}
+		days.sort((a, b) => b.from - a.from || b.starts - a.starts);
 		const plan = lives.map(() => events.map(() => 0));
-		for (const gap of events.keys()) {
+		steps += lives.length * events.length;
+		for (let gap = events.length - 1; gap >= 0; gap--) {
+			steps += days.length;
 			let taken = 0;
-			for (const day of days.filter(d => d.from <= gap)) {
+			for (const day of days.filter(d => d.to >= gap)) {
 				if (++taken > open[gap]) break;
+				steps += days.length;
 				plan[day.life][gap]++;
 				days.splice(days.indexOf(day), 1);
 			}
-			if (days.some(d => d.to <= gap)) return;
-			for (const counts of plan) counts[gap] += counts[gap - 1] ?? 0;
+			if (days.some(d => d.from >= gap)) return;
 		}
+		for (const counts of plan) for (const gap of events.keys()) counts[gap] += counts[gap - 1] ?? 0;
 		return plan;
 	}
 
@@ -353,16 +383,18 @@ export function fitsTimeline({ complete, as_of, runs, storage, snapshots }: Omit
 				}
 			}
 		}
+		steps += reasons.length + limits.length;
 		const explain = (at: number, cuts: Cut[]) => {
 			const passed = new Set<number>();
 			for (let reason = why[at]; reason && !passed.has(reason.to); reason = why[reason.from]) {
+				steps += reason.cuts.length + 1;
 				passed.add(reason.to);
-				cuts = [...cuts, ...reason.cuts];
+				cuts = cuts.concat(reason.cuts);
 			}
 			return cuts;
 		};
 		for (let round = 0, moved = -1; ; round++, moved = -1) {
-			steps += reasons.length;
+			steps += reasons.length + limits.length;
 			for (const reason of reasons) {
 				const { to, from, by } = reason;
 				if (times[from] + by <= times[to]) continue;
@@ -380,19 +412,28 @@ export function fitsTimeline({ complete, as_of, runs, storage, snapshots }: Omit
 	// Tries the likeliest history of a box. If it fails, at least one count that it took for granted is wrong.
 	// So cut the box in two at such a count. Each part leaves fewer open, and no history falls between them.
 	function search(attempt: number, most: number) {
+		let seed = attempt + 1;
 		const boxes: Box[] = [{
 			low: [...soonest, ...lives.map(() => 0)], high: [...latest, ...lives.map(() => as_of)],
 			least: lives.map(() => events.map(() => 0)), most: lives.map(l => events.map((_, i) => (i <= l.bought ? 0 : Infinity)))
 		}];
+		budget = most;
 		while (boxes.length) {
-			if (steps > most) return;
+			// The two parts of a cut add two boxes.
+			if (steps > most || (boxes.length + 2) * cells > MOST_CELLS) return;
 			const box = boxes.pop()!;
 			const plan = narrow(box) && place(box);
+			// A box cut short proves nothing.
+			if (steps > most) return;
 			if (!plan) continue;
 			const cuts = date(box, plan)?.filter(({ life, event, count }) => box.least[life][event] < count && count <= box.most[life][event]);
 			if (!cuts) return true;
 			if (!cuts.length) continue;
-			const { life, event, count } = cuts[attempt % cuts.length];
+			// The first search takes the first cut. Later ones pick cuts by a seeded draw, so one bad
+			// choice can't sink every try, and the same rows still always give the same answer.
+			seed = (seed * 48271) % 2147483647;
+			const { life, event, count } = cuts[attempt ? seed % cuts.length : 0];
+			steps += cells;
 			const fewer = { low: [...box.low], high: [...box.high], least: box.least.map(l => [...l]), most: box.most.with(life, box.most[life].with(event, count - 1)) };
 			const more = { ...box, least: box.least.with(life, box.least[life].with(event, count)), most: box.most.map(m => [...m]) };
 			boxes.push(...(plan[life][event] < count ? [fewer, more] : [more, fewer]));
@@ -400,9 +441,16 @@ export function fitsTimeline({ complete, as_of, runs, storage, snapshots }: Omit
 		return false;
 	}
 	// A search can spend long on a choice that doesn't matter. So stop it early and start again with other cuts.
-	// An unfinished search proves nothing, so the last one ends as a contradiction does.
-	for (let attempt = 0, most = MOST_STEPS / 64; most <= MOST_STEPS; attempt++, most *= 2) {
-		const fits = search(attempt, most);
+	// Tries get budgets in the Luby order 1 1 2 1 1 2 4 ..., in units of MOST_STEPS / 64, until the work runs out.
+	// An unfinished search proves nothing, so running out ends as a contradiction does.
+	const luby = (i: number): number => {
+		let k = 1;
+		while ((1 << k) - 1 < i) k++;
+		return (1 << k) - 1 === i ? 1 << (k - 1) : luby(i - (1 << (k - 1)) + 1);
+	};
+	for (let attempt = 0; steps <= MOST_STEPS; attempt++) {
+		const most = steps + luby(attempt + 1) * (MOST_STEPS / 64);
+		const fits = search(attempt, most < MOST_STEPS ? most : MOST_STEPS);
 		if (fits !== undefined) return fits;
 	}
 	return false;

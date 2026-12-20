@@ -824,8 +824,12 @@ test('the paired Core lost-stop history reconciles once at the supplier timestam
 
 // A month of a member's jobs and snapshots. Others renewed many of the snapshots unseen. It is a real history of
 // Core's rules, generated forward one second at a time, so a member must see its balance and renewal.
-const crowdedMonth = () => {
+// Closing the unseen numbers before a receipt moves it and every later one down, as if those numbers never existed.
+const crowdedMonth = (close = { from: Infinity, by: 0 }) => {
 	const month = JSON.parse(readFileSync(new URL('./support/crowded-month.json', import.meta.url), 'utf8'));
+	const moved = (rows: any[]) => rows.map(r => ({ ...r, receipts: r.receipts.map((x: any) => (x.sequence < close.from ? x : { ...x, sequence: x.sequence - close.by })) }));
+	month.runs = moved(month.runs);
+	month.storage = moved(month.storage);
 	const costs: Record<number, string> = { 1: '0.000027777777', 60: '0.001666666666', 3600: '0.100000000000', 86400: '2.400000000000' };
 	const runs = month.runs.map((r: any) => {
 		const at = r.receipts.map((x: any) => x.sequence);
@@ -864,5 +868,19 @@ test('one history gives one answer in every row order: a crowded month that fits
 	const renew = { ...extend({ source: 'd63' }), request: 'd108' } as Command;
 	for (const view of orders(crowdedMonth())) {
 		assert.deepEqual(await browse(view, renew), { balance: true, status: 303, request: false, sends: 1 });
+	}
+});
+// Ten fewer unseen numbers before 169 leave no room for the days others bought, and the search proves it.
+test('one history gives one answer in every row order: a crowded month with no room', async () => {
+	const renew = { ...extend({ source: 'd63' }), request: 'd108' } as Command;
+	for (const view of orders(crowdedMonth({ from: 169, by: 10 }))) {
+		assert.deepEqual(await browse(view, renew), { balance: false, status: 503, request: true, sends: 1 });
+	}
+});
+// Two fewer before 98 is a month the search can neither fit nor rule out in its budget, so it is unproved.
+test('one history gives one answer in every row order: a crowded month the search can\'t settle', async () => {
+	const renew = { ...extend({ source: 'd63' }), request: 'd108' } as Command;
+	for (const view of orders(crowdedMonth({ from: 98, by: 2 }))) {
+		assert.deepEqual(await browse(view, renew), { balance: false, status: 503, request: true, sends: 1 });
 	}
 });
