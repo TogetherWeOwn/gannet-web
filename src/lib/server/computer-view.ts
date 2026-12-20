@@ -74,7 +74,10 @@ export async function computerView(text: string, account: string, role: 'owner' 
 			baseUrl: 'https://embedded.invalid',
 			fetch: async () => Response.json(row.receipts)
 		}).listReceipts(id);
-		requireValid(receipts.every(r => r.account === account && r.item.kind === 'machine' && (!machine || machine === r.item.size)));
+		const { item } = receipts[0];
+		requireValid(item.kind === 'machine');
+		const billed = machine ?? item.size;
+		requireValid(receipts.every(r => r.account === account && r.item.kind === 'machine' && r.item.size === billed));
 		const last = receipts[receipts.length - 1];
 		const fee = amount(row.fee);
 		const fixed = await verifyComputerFees(receipts);
@@ -92,6 +95,7 @@ export async function computerView(text: string, account: string, role: 'owner' 
 		return {
 			id,
 			fee,
+			size: billed,
 			status: last.status,
 			receipts: receipts.map(r => ({ sequence: r.sequence, event: r.event, status: r.status, ...headline(r) }))
 		};
@@ -105,7 +109,7 @@ export async function computerView(text: string, account: string, role: 'owner' 
 		if (state === 'refused') requireValid(result.status === 'released' || result.status === 'denied');
 		if (state === 'kept' || state === 'removed') requireValid(result.status === 'settled' || result.status === 'corrected');
 		return {
-			...result, state, size: machine, expires: instant(row.expires),
+			...result, state, expires: instant(row.expires),
 			start: row.start === null ? null : instant(row.start),
 			stop: row.stop === null ? null : instant(row.stop)
 		} as const;
@@ -113,6 +117,10 @@ export async function computerView(text: string, account: string, role: 'owner' 
 	const storage = await Promise.all(rows(data.storage).map(async row => ({
 		...await history(row), snapshot: identifier(row.snapshot)
 	})));
+	const snapshots = rows(data.snapshots).map(row => ({
+		id: identifier(row.id), name: identifier(row.name), size: size(row.size), expires: instant(row.expires), paid: flag(row.paid)
+	}));
+	requireValid(new Set(snapshots.map(s => s.id)).size === snapshots.length);
 	return {
 		account, as_of: instant(data.as_of),
 		balance: {
@@ -126,9 +134,6 @@ export async function computerView(text: string, account: string, role: 'owner' 
 		next_fee: data.next_fee === null ? null : amount(data.next_fee),
 		retry_at: data.retry_at === null ? null : instant(data.retry_at),
 		snapshot_fee: amount(data.snapshot_fee), extra_day: amount(data.extra_day),
-		blocked: flag(data.blocked), runs, storage,
-		snapshots: rows(data.snapshots).map(row => ({
-			id: identifier(row.id), name: identifier(row.name), size: size(row.size), expires: instant(row.expires), paid: flag(row.paid)
-		}))
+		blocked: flag(data.blocked), runs, storage, snapshots
 	};
 }

@@ -7,6 +7,7 @@ const amountPattern = new RegExp((openapi.components.schemas.Amount as { pattern
 // Compare only amounts already decoded as fixed 12-place decimals. Never price usage here.
 const units = (amount: Amount) => BigInt(amount.replace('.', ''));
 export const sameAmount = (a: Amount, b: Amount) => units(a) === units(b);
+export const atMost = (fee: Amount, limit: Amount) => units(fee) <= units(limit);
 
 function balanced(split: Split) {
 	return units(split.monthly) + units(split.wallet) === units(split.total);

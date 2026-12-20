@@ -1,4 +1,5 @@
-import { seatsFrom as positiveInteger } from '../contract.ts';
+import { atMost } from '../computer-fee.ts';
+import { seatsFrom as positiveInteger, type Amount, type MachineSize } from '../contract.ts';
 import { amount, computerView, identifier, size } from './computer-view.ts';
 import type { Access } from './session.ts';
 
@@ -82,21 +83,49 @@ async function call(env: Binding, access: Access, input?: Command) {
 
 type View = Awaited<ReturnType<typeof computerView>>;
 
-// Core answers an accepted command or its replay with a view that shows the change.
-function confirms({ runs, snapshots, storage }: View, { request, action }: Command) {
+// Core answers an accepted command or its replay with a view that shows the change. Every term
+// the customer set must agree with it. Core checked the price, so only compare the fee to the limit.
+function confirms({ as_of, runs, snapshots, storage }: View, { request, action }: Command): boolean {
+	const run = runs.find(r => r.id === request);
+	const day = storage.find(d => d.id === request);
+	const source = 'source' in action ? runs.find(r => r.id === action.source) : undefined;
+
+	// The lease runs from the confirmed start. Until Core knows it, the lease began no later than this view.
+	const started = (size: MachineSize, { seconds, max_fee }: { seconds: number; max_fee: Amount }) =>
+		run !== undefined && run.size === size && atMost(run.fee, max_fee)
+		&& (run.start === null ? run.expires <= as_of + seconds : run.expires === run.start + seconds);
+	const bought = (snapshot: string, size: MachineSize, max_fee: Amount) =>
+		day !== undefined && day.snapshot === snapshot && day.size === size && atMost(day.fee, max_fee);
+
 	switch (action.op) {
 		case 'create':
+			return started(action.size, action);
 		case 'fork':
-		case 'resume':
-			return runs.some(r => r.id === request);
+			return source !== undefined && source.start !== null && started(source.size, action);
+		case 'resume': {
+			// The new job takes over a kept machine, unless the supplier refused it.
+			if (source) {
+				const released = source.state === 'removed' || (source.state === 'kept' && run?.state === 'refused');
+				return released && started(source.size, action);
+			}
+			// A paid snapshot can expire before a replay. Its receipt still names the size.
+			const saved = snapshots.find(s => s.id === action.source) ?? storage.find(d => d.snapshot === action.source);
+			return saved !== undefined && started(saved.size, action);
+		}
 		case 'stop':
-			return runs.some(r => r.id === action.source && r.state !== 'running');
+			return source !== undefined && source.start !== null && source.state !== 'running' && source.state !== 'refused';
 		case 'remove':
-			return runs.some(r => r.id === action.source && r.state === 'removed');
-		case 'snapshot':
-			return snapshots.some(s => s.id === request) || storage.some(s => s.id === request);
-		case 'renew':
-			return storage.some(s => s.id === request);
+			return source?.state === 'removed';
+		case 'snapshot': {
+			// A receipt has no name, so it can't confirm a snapshot that is no longer listed.
+			const saved = snapshots.find(s => s.id === request);
+			return saved !== undefined && saved.name === action.name && saved.size === source?.size
+				&& (saved.paid ? bought(request, saved.size, action.max_fee) : !day);
+		}
+		case 'renew': {
+			const saved = snapshots.find(s => s.id === action.source);
+			return day !== undefined && saved?.paid !== false && bought(action.source, saved?.size ?? day.size, action.max_fee);
+		}
 		case 'delete_snapshot':
 			return !snapshots.some(s => s.id === action.source);
 	}
