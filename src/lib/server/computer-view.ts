@@ -57,6 +57,49 @@ function runState(value: unknown): RunState {
 	return value;
 }
 
+const distinct = (values: unknown[]) => new Set(values).size === values.length;
+
+type History = { id: string; size: MachineSize; receipts: { sequence: number; status: string }[] };
+type Facts = {
+	as_of: number;
+	active: number;
+	runs: (History & { state: RunState; start: number | null; stop: number | null; expires: number })[];
+	storage: (History & { snapshot: string })[];
+	snapshots: { id: string; name: string; size: MachineSize; expires: number; paid: boolean }[];
+};
+
+// Core's account writer keeps these facts true together, in the part of the account a member can
+// see too. One valid record proves nothing in a view where another contradicts it.
+function requireAgreement({ as_of, active, runs, storage, snapshots }: Facts) {
+	const billed = [...runs, ...storage];
+	requireValid(distinct(billed.flatMap(b => b.receipts.map(r => r.sequence))));
+	requireValid(runs.filter(r => r.state === 'running' || r.state === 'pending').length <= active);
+	for (const { state, start, stop, expires, receipts } of runs) {
+		if (state === 'running') requireValid(start !== null && stop === null && as_of < expires);
+		else if (state === 'pending') requireValid(stop === null);
+		else if (state === 'refused') requireValid(start === null && stop === null);
+		else requireValid(start !== null && stop !== null && stop <= expires);
+		// Nothing new is admitted while a job awaits reconciliation.
+		const i = receipts.findIndex(r => r.status === 'pending');
+		if (i < 0) continue;
+		const until = receipts[i + 1]?.sequence ?? Infinity;
+		requireValid(!billed.some(b => b.receipts[0].sequence > receipts[i].sequence && b.receipts[0].sequence < until));
+	}
+
+	requireValid(distinct(snapshots.map(s => s.id)) && distinct(snapshots.map(s => s.name)));
+	const sizes = new Map(snapshots.map(s => [s.id, s.size]));
+	for (const day of storage) {
+		requireValid((sizes.get(day.snapshot) ?? day.size) === day.size);
+		sizes.set(day.snapshot, day.size);
+	}
+	requireValid(!runs.some(r => sizes.has(r.id)));
+	for (const { id, paid, expires } of snapshots) {
+		// The first paid day carries the snapshot's own ID. An included snapshot has no paid days.
+		if (paid) requireValid(as_of < expires && storage.some(d => d.id === id && d.snapshot === id));
+		else requireValid(!storage.some(d => d.id === id || d.snapshot === id));
+	}
+}
+
 // Core embeds rc.4 histories in a compact JSON envelope. Reject lossy numbers and duplicate
 // keys before re-encoding each history for the generated client's ordering and identity checks.
 export async function computerView(text: string, account: string, role: 'owner' | 'member' = 'owner', expectedUser?: string) {
@@ -120,15 +163,17 @@ export async function computerView(text: string, account: string, role: 'owner' 
 	const snapshots = rows(data.snapshots).map(row => ({
 		id: identifier(row.id), name: identifier(row.name), size: size(row.size), expires: instant(row.expires), paid: flag(row.paid)
 	}));
-	requireValid(new Set(snapshots.map(s => s.id)).size === snapshots.length);
+	const as_of = instant(data.as_of);
+	const active = count(data.active);
+	requireAgreement({ as_of, active, runs, storage, snapshots });
 	return {
-		account, as_of: instant(data.as_of),
+		account, as_of,
 		balance: {
 			spendable: amount(balance.spendable), held: amount(balance.held),
 			monthly: role === 'owner' ? amount(balance.monthly) : null,
 			wallet: role === 'owner' ? amount(balance.wallet) : null
 		},
-		active: count(data.active), limit: count(data.limit), saved_slots: count(data.saved_slots),
+		active, limit: count(data.limit), saved_slots: count(data.saved_slots),
 		starts: { per_minute: count(starts.per_minute), per_hour: count(starts.per_hour), per_day: count(starts.per_day) },
 		sizes: rows(data.sizes).map(row => ({ size: size(row.size), hourly: amount(row.hourly) })),
 		next_fee: data.next_fee === null ? null : amount(data.next_fee),

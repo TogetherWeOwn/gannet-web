@@ -83,8 +83,12 @@ async function call(env: Binding, access: Access, input?: Command) {
 
 type View = Awaited<ReturnType<typeof computerView>>;
 
-// Core answers an accepted command or its replay with a view that shows the change. Every term
-// the customer set must agree with it. Core checked the price, so only compare the fee to the limit.
+const DAY = 86400;
+const opened = ({ receipts }: { receipts: { sequence: number }[] }) => receipts[0].sequence;
+
+// Core answers an accepted command or its replay with a view that shows the change. Every term the
+// customer set must agree with it, and so must what the view says about the source. A replay can
+// arrive after the source was removed or expired, so check that it was usable then, not that it is now.
 function confirms({ as_of, runs, snapshots, storage }: View, { request, action }: Command): boolean {
 	const run = runs.find(r => r.id === request);
 	const day = storage.find(d => d.id === request);
@@ -94,37 +98,43 @@ function confirms({ as_of, runs, snapshots, storage }: View, { request, action }
 	const started = (size: MachineSize, { seconds, max_fee }: { seconds: number; max_fee: Amount }) =>
 		run !== undefined && run.size === size && atMost(run.fee, max_fee)
 		&& (run.start === null ? run.expires <= as_of + seconds : run.expires === run.start + seconds);
-	const bought = (snapshot: string, size: MachineSize, max_fee: Amount) =>
-		day !== undefined && day.snapshot === snapshot && day.size === size && atMost(day.fee, max_fee);
 
 	switch (action.op) {
 		case 'create':
 			return started(action.size, action);
-		case 'fork':
-			return source !== undefined && source.start !== null && started(source.size, action);
+		case 'fork': {
+			if (!run || !source || source.start === null || opened(source) > opened(run)) return false;
+			const began = run.expires - action.seconds;
+			return source.start <= began && (source.stop === null || began < source.stop + DAY) && started(source.size, action);
+		}
 		case 'resume': {
-			// The new job takes over a kept machine, unless the supplier refused it.
+			if (!run) return false;
 			if (source) {
-				const released = source.state === 'removed' || (source.state === 'kept' && run?.state === 'refused');
-				return released && started(source.size, action);
+				// The new job takes over a kept machine, unless the supplier refused it.
+				const released = source.state === 'removed' || (source.state === 'kept' && run.state === 'refused');
+				const settled = source.receipts.find(r => r.status === 'settled');
+				if (!released || source.stop === null || !settled || settled.sequence > opened(run)) return false;
+				const began = run.expires - action.seconds;
+				return source.stop <= began && began < source.stop + DAY && started(source.size, action);
 			}
-			// A paid snapshot can expire before a replay. Its receipt still names the size.
-			const saved = snapshots.find(s => s.id === action.source) ?? storage.find(d => d.snapshot === action.source);
-			return saved !== undefined && started(saved.size, action);
+			// A paid snapshot can expire before a replay. Its first paid day still names the size.
+			const first = storage.find(d => d.id === action.source && d.snapshot === action.source);
+			const saved = snapshots.find(s => s.id === action.source) ?? first;
+			return saved !== undefined && (!first || opened(first) < opened(run)) && started(saved.size, action);
 		}
 		case 'stop':
-			return source !== undefined && source.start !== null && source.state !== 'running' && source.state !== 'refused';
+			return source !== undefined && source.start !== null && source.state !== 'running';
 		case 'remove':
 			return source?.state === 'removed';
 		case 'snapshot': {
 			// A receipt has no name, so it can't confirm a snapshot that is no longer listed.
 			const saved = snapshots.find(s => s.id === request);
-			return saved !== undefined && saved.name === action.name && saved.size === source?.size
-				&& (saved.paid ? bought(request, saved.size, action.max_fee) : !day);
+			if (!saved || !source || source.start === null || saved.name !== action.name || saved.size !== source.size) return false;
+			return !saved.paid || (day !== undefined && opened(source) < opened(day) && atMost(day.fee, action.max_fee));
 		}
 		case 'renew': {
-			const saved = snapshots.find(s => s.id === action.source);
-			return day !== undefined && saved?.paid !== false && bought(action.source, saved?.size ?? day.size, action.max_fee);
+			const first = storage.find(d => d.id === action.source && d.snapshot === action.source);
+			return first !== undefined && day?.snapshot === action.source && opened(first) < opened(day) && atMost(day.fee, action.max_fee);
 		}
 		case 'delete_snapshot':
 			return !snapshots.some(s => s.id === action.source);
