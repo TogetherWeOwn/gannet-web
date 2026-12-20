@@ -559,6 +559,24 @@ const purchaseToo = (at: number) => ({
 	...later(now + 2 * DAY + 5, [day('saved', 'saved', 'default', 2), day('two', 'saved', 'default', 5), ...[0, 2, 4].map(i => day('gone' + i, 'gone', 'default', at + i))], now + 3 * DAY),
 	runs: [second('four', now, [1, 4]), second('five', now + 2 * DAY + 5, [at + 6, at + 7])]
 });
+// A ledger without gaps, unless a step leaves numbers free: a one-second job, a paid day, or unused numbers.
+type Step = { job: number } | { day: string; of: string } | { free: number };
+const ledger = (steps: Step[], as_of: number, ends: Record<string, number> = {}) => {
+	let next = 1;
+	const runs: object[] = [], storage: object[] = [];
+	for (const step of steps) {
+		if ('job' in step) runs.push(second('job' + runs.length, step.job, next));
+		else if ('day' in step) storage.push(day(step.day, step.of, 'default', next));
+		next += 'free' in step ? step.free : 2;
+	}
+	return {
+		...fixtureView(), as_of, runs, storage, snapshots: Object.entries(ends).map(([id, end]) => ({ ...until(end), id, name: id }))
+	};
+};
+// Someone bought and renewed this snapshot in one second. So it was still paid for more than a day later.
+const boughtAndRenewed = (free: number) => ledger([
+	{ job: now }, { free }, { job: now + 1 }, { job: now + DAY + 3600 }, { day: 'two', of: 'saved' }, { job: now + DAY + 3601 }
+], now + DAY + 3603);
 // Core settled two overdue jobs at once, and someone else's between them. It sold nothing then, and nothing after the last job.
 const settledTogether = (at: number) => ({
 	...later(now + 20, [day('saved', 'saved')], now + 2 * DAY), active: 1, blocked: true,
@@ -578,6 +596,7 @@ for (const [name, input, possible, impossible] of [
 	['when another snapshot was bought a day later than it could have been', undefined, oneForTwo(20), oneForTwo(19)],
 	['after two overdue jobs, not between their settlements', undefined, settledTogether(22), settledTogether(20)],
 	['for a purchase and another snapshot\'s renewal a day later', undefined, purchaseToo(11), purchaseToo(10)],
+	['for an unseen purchase and a renewal in one second, which last two days', extend(), boughtAndRenewed(4), boughtAndRenewed(3)],
 	['for a purchase that is itself unseen', extend(), { ...fixtureView(), storage: [day('two', 'saved', 'default', 11)] }, { ...fixtureView(), storage: [day('two', 'saved', 'default', 10)] }]
 ] as [string, Command | undefined, object, object][]) {
 	test(`an unseen day has two numbers in a row ${name}`, async () => {
@@ -609,8 +628,77 @@ test('a member view is withheld only if Web can rule out every way to fit the un
 	assert.equal(await act(undefined, { ...large, storage: [...large.storage, ...[93, 95, 97].map(i => day('gone' + i, 'gone93', 'default', i))] }, 'member'), 'unknown');
 	assert.equal(await act(undefined, nineDays(), 'member'), 'ready');
 	assert.equal(await act(undefined, nineDays(second('early', now + 8 * DAY - 1, [300, 301])), 'member'), 'unknown');
-	// There are too many ways to try them all.
-	assert.equal(await act(undefined, crowd(12, 11), 'member'), 'ready');
+	// Twelve snapshots each need a day, and eleven fit.
+	assert.equal(await act(undefined, crowd(12, 11), 'member'), 'unknown');
+});
+const named = (name: string, length: number) => Array.from({ length }, (_, i) => name + i);
+const ending = (names: string[], end: number) => Object.fromEntries(names.map(id => [id, end]));
+const buys = (names: string[]) => names.map(id => ({ day: id, of: id }));
+// Unused numbers in lots, each with a job of its own after it.
+const lots = (from: number, size: number, amount: number) => Array.from({ length: amount }, (_, i) => [{ free: size }, { job: from + i }]).flat();
+// Ten snapshots were bought every six hours. Each needs another day before its first one ended. A job ran a
+// second after that. So the first ten can only use the first lots, the next ten the first two, and so on.
+const waves = (...pairs: [number, number, number]) => {
+	const [a, b, c] = ['a', 'b', 'c'].map(name => named(name, 10)), six = DAY / 4;
+	return ledger([
+		{ job: now - 1 }, ...buys(a), { job: now + 1 }, { job: now + six - 1 }, ...buys(b), { job: now + six + 1 }, { job: now + 2 * six - 1 }, ...buys(c), { job: now + 2 * six + 1 },
+		...lots(now + 3 * six, 2, pairs[0]), { job: now + DAY + 1 }, ...lots(now + DAY + 5, 2, pairs[1]), { job: now + DAY + six + 1 },
+		...lots(now + DAY + six + 5, 2, pairs[2]), { job: now + DAY + 2 * six + 1 }, { day: 'two', of: 'a0' }
+	], now + DAY + 2 * six + 3, { ...ending(a, now + 2 * DAY), a0: now + 3 * DAY, ...ending(b, now + 2 * DAY + six), ...ending(c, now + 2 * DAY + 2 * six) });
+};
+// Ten snapshots need one day each. The unused numbers come in lots of this size.
+const fragments = (size: number, amount: number) => {
+	const ids = named('disk', 10);
+	return ledger([
+		{ job: now - 1 }, ...buys(ids), { job: now + 1 }, ...lots(now + 5, size, amount), { job: now + DAY + 1 }, { day: 'two', of: 'disk0' }
+	], now + DAY + 3, { ...ending(ids, now + 2 * DAY), disk0: now + 3 * DAY });
+};
+// Others renewed twelve snapshots on each of thirty days, in one lot a day. Four of them have since been deleted.
+const month = (lot = 24) => {
+	const ids = named('disk', 12);
+	return ledger([
+		{ job: now - 1 }, ...buys(ids), { job: now + 1 },
+		...Array.from({ length: 30 }, (_, i) => [{ free: i === 15 ? lot : 24 }, { job: now + (i + 1) * DAY - 5 }]).flat(),
+		{ job: now + 30 * DAY + 1 }, ...ids.slice(0, 4).map((of, i) => ({ day: i ? 'last' + i : 'two', of }))
+	], now + 30 * DAY + 5, ending(ids.slice(4), now + 31 * DAY));
+};
+const squeezed = (snapshots: number, pairs: number) => {
+	const view = crowd(snapshots, pairs);
+	return { ...view, storage: [...view.storage, day('two', 'disk0', 'default', 12 + 2 * snapshots + 4 * pairs)] };
+};
+for (const [name, source, possible, impossible] of [
+	...[[8, 7], [10, 9], [12, 11], [40, 39]].map(([n, pairs]) => [`${n} snapshots need a day and ${pairs} fit`, 'disk0', squeezed(n, n), squeezed(n, pairs)]),
+	['the first ten need more than the first lots', 'a0', waves(10, 10, 10), waves(9, 40, 40)],
+	['the first twenty need more than the first two lots', 'a0', waves(12, 8, 10), waves(12, 7, 40)],
+	['all thirty need more than there is', 'a0', waves(15, 10, 5), waves(15, 10, 4)],
+	['one unused number at a time holds no day', 'disk0', fragments(2, 10), fragments(1, 40)],
+	['three unused numbers hold one day', 'disk0', fragments(3, 10), fragments(3, 9)],
+	['twelve snapshots for a month, with one day too few', 'disk0', month(), month(22)]
+] as [string, string, object, object][]) {
+	test(`members' snapshots compete for unseen days: ${name}`, async () => {
+		for (const order of [(v: object) => v, reordered]) for (const command of [extend({ source }), undefined]) {
+			assert.equal(await act(command, order(possible), 'member'), 'ready');
+			assert.equal(await act(command, order(impossible), 'member'), 'unknown');
+		}
+	});
+}
+// A random search found these three. No first guess at the unseen days fits the first two. One needs more days, one fewer.
+const sparse = [ledger([
+	{ free: 4 }, { day: 'x', of: 'x' }, { free: 2 }, { day: 'y', of: 'y' }, { free: 2 }, { day: 'z', of: 'z' }, { day: 'two', of: 'x' }
+], now, { x: now + 66401, y: now + 66400, z: now + 66401 }), ledger([
+	{ free: 6 }, { day: 'x', of: 'x' }, { free: 9 }, { day: 'y', of: 'y' }, { free: 8 }, { day: 'c', of: 'y' }, { free: 11 }, { day: 'd', of: 'x' }
+], now, { x: now + 40064, y: now + 147064 })];
+// Every simple count fits this one, so it takes a long search to rule it out.
+const stubborn = () => ledger([
+	{ free: 2 }, { day: 'r', of: 'r' }, { free: 2 }, { day: 's', of: 's' }, { free: 19 }, { day: 't', of: 't' }, { free: 2 }, { day: 'd', of: 's' },
+	{ free: 8 }, { day: 'u', of: 'u' }, { free: 2 }, { day: 'f', of: 'r' }, { free: 4 }, { day: 'v', of: 'v' }, { free: 8 }, { job: now }, { free: 4 },
+	{ day: 'w', of: 'w' }, { free: 2 }, { day: 'x', of: 'x' }, { free: 12 }, { job: now + 176397 }, { free: 14 }, { job: now + 259137 }
+], now + 305536, { r: now + 345723, s: now + 432724, t: now + 345660, u: now + 345598, v: now + 345599, w: now + 431999, x: now + 345599 });
+test('a member view needs a whole history, however long it takes to find or rule out', async () => {
+	for (const order of [(v: object) => v, reordered]) {
+		for (const view of sparse) assert.equal(await act(undefined, order(view), 'member'), 'ready');
+		assert.equal(await act(undefined, order(stubborn()), 'member'), 'unknown');
+	}
 });
 for (const [name, input, view] of [
 	['an unseen renewal', begin('create'), { ...started, snapshots: [until(now - 2000 + 2 * DAY)], storage: [day('saved', 'saved')] }],
