@@ -12,7 +12,7 @@ permissions:
 
 jobs:
   gannet-web-ci:
-    runs-on: boat
+    runs-on: ubuntu-latest
     timeout-minutes: 20
     env:
       CI: '1'
