@@ -84,6 +84,20 @@ const discard = { request: 'two', action: { op: 'delete_snapshot', source: 'snap
 const removed = (view: ReturnType<typeof fixtureView>) => ({ ...view, runs: view.runs.map(r => r.id === kept ? { ...r, state: 'removed' } : r) });
 
 const reordered = (view: any) => ({ ...view, runs: view.runs.toReversed(), storage: view.storage.toReversed(), snapshots: view.snapshots.toReversed() });
+// The same rows in other orders: reversed, and shuffled with fixed seeds.
+const shuffled = <T,>(rows: T[], seed: number) => {
+	const out = [...rows];
+	for (let i = out.length - 1; i > 0; i--) {
+		seed = (seed * 48271) % 2147483647;
+		const j = seed % (i + 1);
+		[out[i], out[j]] = [out[j], out[i]];
+	}
+	return out;
+};
+const orders = (view: any) => [
+	view, { ...view, storage: view.storage.toReversed() }, reordered(view),
+	...[1, 2, 3].map(seed => ({ ...view, storage: shuffled(view.storage, seed), runs: shuffled(view.runs, seed + 3), snapshots: shuffled(view.snapshots, seed + 6) }))
+];
 
 async function act(input: Parameters<typeof computers>[2], view: object, role: 'owner' | 'member' = 'owner') {
 	let sent = 0;
@@ -600,9 +614,9 @@ for (const [name, input, possible, impossible] of [
 	['for a purchase that is itself unseen', extend(), { ...fixtureView(), storage: [day('two', 'saved', 'default', 11)] }, { ...fixtureView(), storage: [day('two', 'saved', 'default', 10)] }]
 ] as [string, Command | undefined, object, object][]) {
 	test(`an unseen day has two numbers in a row ${name}`, async () => {
-		for (const order of [(v: object) => v, reordered]) for (const command of [input, undefined]) {
-			assert.equal(await act(command, order(possible), 'member'), 'ready');
-			assert.equal(await act(command, order(impossible), 'member'), 'unknown');
+		for (const command of [input, undefined]) {
+			for (const view of orders(possible)) assert.equal(await act(command, view, 'member'), 'ready');
+			for (const view of orders(impossible)) assert.equal(await act(command, view, 'member'), 'unknown');
 		}
 	});
 }
@@ -676,9 +690,9 @@ for (const [name, source, possible, impossible] of [
 	['twelve snapshots for a month, with one day too few', 'disk0', month(), month(22)]
 ] as [string, string, object, object][]) {
 	test(`members' snapshots compete for unseen days: ${name}`, async () => {
-		for (const order of [(v: object) => v, reordered]) for (const command of [extend({ source }), undefined]) {
-			assert.equal(await act(command, order(possible), 'member'), 'ready');
-			assert.equal(await act(command, order(impossible), 'member'), 'unknown');
+		for (const command of [extend({ source }), undefined]) {
+			for (const view of orders(possible)) assert.equal(await act(command, view, 'member'), 'ready');
+			for (const view of orders(impossible)) assert.equal(await act(command, view, 'member'), 'unknown');
 		}
 	});
 }
@@ -695,10 +709,8 @@ const stubborn = () => ledger([
 	{ day: 'w', of: 'w' }, { free: 2 }, { day: 'x', of: 'x' }, { free: 12 }, { job: now + 176397 }, { free: 14 }, { job: now + 259137 }
 ], now + 305536, { r: now + 345723, s: now + 432724, t: now + 345660, u: now + 345598, v: now + 345599, w: now + 431999, x: now + 345599 });
 test('a member view needs a whole history, however long it takes to find or rule out', async () => {
-	for (const order of [(v: object) => v, reordered]) {
-		for (const view of sparse) assert.equal(await act(undefined, order(view), 'member'), 'ready');
-		assert.equal(await act(undefined, order(stubborn()), 'member'), 'unknown');
-	}
+	for (const view of sparse.flatMap(orders)) assert.equal(await act(undefined, view, 'member'), 'ready');
+	for (const view of orders(stubborn())) assert.equal(await act(undefined, view, 'member'), 'unknown');
 });
 for (const [name, input, view] of [
 	['an unseen renewal', begin('create'), { ...started, snapshots: [until(now - 2000 + 2 * DAY)], storage: [day('saved', 'saved')] }],
@@ -807,5 +819,50 @@ test('the paired Core lost-stop history reconciles once at the supplier timestam
 		const result = await computerView(JSON.stringify(reply), 'acct_lost');
 		assert.equal(result.balance.spendable, pending ? '20.900000000000' : '20.999000000000');
 		assert.equal(result.runs[0].receipts.at(-1)?.amount, pending ? '0.100000000000' : '0.001000000000');
+	}
+});
+
+// A month of a member's jobs and snapshots. Others renewed many of the snapshots unseen. It is a real history of
+// Core's rules, generated forward one second at a time, so a member must see its balance and renewal.
+const crowdedMonth = () => {
+	const month = JSON.parse(readFileSync(new URL('./support/crowded-month.json', import.meta.url), 'utf8'));
+	const costs: Record<number, string> = { 1: '0.000027777777', 60: '0.001666666666', 3600: '0.100000000000', 86400: '2.400000000000' };
+	const runs = month.runs.map((r: any) => {
+		const at = r.receipts.map((x: any) => x.sequence);
+		const like = r.state === 'refused' ? missing(0).runs[0] : at.length === 3 ? lost(at) : ranFor(r.stop - r.start, costs[r.stop - r.start]);
+		const receipts = like.receipts.map((x: any) => (r.state === 'refused' && x.status !== 'held' ? { ...x, event: 'vm-' + x.status + ':b' } : x));
+		return { ...r, fee: like.fee, receipts: histories(receipts, r.id, r.size, at) };
+	});
+	return {
+		...fixtureView(), limit: 10, as_of: month.as_of, runs, snapshots: month.snapshots,
+		storage: month.storage.map((d: any) => day(d.id, d.snapshot, d.size, d.receipts[0].sequence))
+	};
+};
+// What a member's browser gets for a status read, and then for a command, from the built routes.
+const routeEnv: Record<string, unknown> = { GANNET_COMPUTER_KEYS: JSON.stringify([binding]) };
+async function browse(view: object, input: Command) {
+	if (!(globalThis as any).gannetEnv) {
+		(globalThis as any).gannetEnv = routeEnv;
+		const { registerHooks } = await import('node:module');
+		registerHooks({ resolve: (spec, context, next) => spec === 'cloudflare:workers'
+			? { shortCircuit: true, url: 'data:text/javascript,export const env = globalThis.gannetEnv' } : next(spec, context) });
+	}
+	let sends = 0;
+	routeEnv.GATEWAY = { fetch: async (req: Request) => {
+		if (req.method === 'POST') sends++;
+		return Response.json({ ...view, user: users.ana });
+	} };
+	const { load, actions } = await import('../src/routes/account/computers/+page.server.ts');
+	const locals = { access: { ...owner, role: 'member' } } as any;
+	const read: any = await load({ locals } as any);
+	const body = new URLSearchParams({ request: input.request, intent: await intent(locals.access, input.request), ...input.action as any });
+	const answer: any = await actions.default({ request: new Request('https://web.example/account/computers', { method: 'POST', body }), locals } as any).catch(e => e);
+	return { balance: !!read.view?.balance, status: answer.status, request: !!answer.data?.message?.includes('No confirmation for request ' + input.request), sends };
+}
+
+test('one history gives one answer in every row order: a crowded month that fits', async () => {
+	const renew = { ...extend({ source: 'd63' }), request: 'd108' } as Command;
+	for (const view of orders(crowdedMonth())) {
+		assert.deepEqual(await browse(view, renew), { balance: true, status: 303, request: false, sends: 1 });
 	}
 });
