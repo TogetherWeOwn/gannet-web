@@ -1,6 +1,6 @@
 import { atMost } from '../computer-fee.ts';
 import { seatsFrom as positiveInteger, type Amount, type MachineSize } from '../contract.ts';
-import { amount, computerView, DAY, fitsTimeline, identifier, opened, size } from './computer-view.ts';
+import { amount, computerView, DAY, fitsTimeline, identifier, opened, size, type Use } from './computer-view.ts';
 import type { Access } from './session.ts';
 
 type Binding = {
@@ -83,62 +83,79 @@ async function call(env: Binding, access: Access, input?: Command) {
 
 type View = Awaited<ReturnType<typeof computerView>>;
 
+const keptUntil = (stop: number | null) => stop === null ? undefined : stop + DAY;
+
 // Core answers a command, and any replay of it, with the account's current view. It doesn't repeat
 // the reply it gave when it accepted the command. So find the command's result in today's records and
 // check every term the customer set. The source may since have been removed or expired. Check from its
-// history that it was usable then, not that it is now. computerView has checked the records together.
+// history that it was usable then, not that it is now. computerView has checked the records alone. Here
+// one timeline must fit the records and the command together.
 function confirms(view: View, { request, action }: Command, complete: boolean): boolean {
-	const { as_of, runs, snapshots, storage } = view;
-	const run = runs.find(r => r.id === request);
+	const { snapshots, storage } = view;
+	const run = view.runs.find(r => r.id === request);
 	const day = storage.find(d => d.id === request);
-	const source = 'source' in action ? runs.find(r => r.id === action.source) : undefined;
+	const saved = snapshots.find(s => s.id === request);
+	const source = 'source' in action ? view.runs.find(r => r.id === action.source) : undefined;
+	const settled = source?.receipts.find(r => r.status === 'settled')?.sequence;
 
-	// The lease runs from the confirmed start. Until Core knows it, the lease began no later than this view.
-	const started = (size: MachineSize, { seconds, max_fee }: { seconds: number; max_fee: Amount }) =>
+	// Core counts the time limit from the second it admits a job. It sets the limit even when it refuses
+	// the job or can't find its start. So the requested seconds give the start that the reply leaves out.
+	const seconds = 'seconds' in action ? action.seconds : undefined;
+	const began = run && seconds ? run.expires - seconds : undefined;
+	// A resumed job takes over its machine, unless the supplier refused it at once.
+	const refused = run?.state === 'refused' && !run.receipts.some(r => r.status === 'pending');
+	const takenBy = action.op === 'resume' && run && !refused ? opened(run) : undefined;
+	const runs = view.runs.map(r => r === run ? { ...r, began } : r === source ? { ...r, takenBy } : r);
+	const fits = (sequence: number, use?: Use) => fitsTimeline({ ...view, runs, complete }, { sequence, ...use });
+	const started = (size: MachineSize, max_fee: Amount, use?: Use) =>
 		run !== undefined && run.size === size && atMost(run.fee, max_fee)
-		&& (run.start === null ? run.expires <= as_of + seconds : run.expires === run.start + seconds);
+		&& (run.start ?? began) === began && fits(opened(run), use);
 
 	switch (action.op) {
 		case 'create':
-			return started(action.size, action);
-		case 'fork': {
-			if (!run || !source || source.start === null || opened(source) > opened(run)) return false;
-			const began = run.expires - action.seconds;
-			return source.start <= began && (source.stop === null || began < source.stop + DAY) && started(source.size, action);
-		}
+			return started(action.size, action.max_fee);
+		case 'fork':
+			return run !== undefined && source !== undefined && source.start !== null && opened(source) < opened(run)
+				&& started(source.size, action.max_fee, { before: keptUntil(source.stop) });
 		case 'resume': {
 			if (!run) return false;
 			if (source) {
-				// The new job takes over a kept machine, unless the supplier refused it.
-				const released = source.state === 'removed' || (source.state === 'kept' && run.state === 'refused');
-				const settled = source.receipts.find(r => r.status === 'settled');
-				if (!released || source.stop === null || !settled || settled.sequence > opened(run)) return false;
-				const began = run.expires - action.seconds;
-				return source.stop <= began && began < source.stop + DAY && started(source.size, action);
+				// Core charges no start fee for a machine it already keeps.
+				return (source.state === 'removed' || (source.state === 'kept' && refused)) && settled !== undefined && settled < opened(run)
+					&& started(source.size, '0.000000000000', { before: keptUntil(source.stop) });
 			}
 			// A paid snapshot can expire before a replay. Its first paid day still names the size.
 			const first = storage.find(d => d.id === action.source && d.snapshot === action.source);
-			const saved = snapshots.find(s => s.id === action.source) ?? first;
-			return saved !== undefined && (!first || opened(first) < opened(run)) && started(saved.size, action)
-				&& fitsTimeline({ ...view, complete }, { id: request, snapshot: action.source });
+			const from = snapshots.find(s => s.id === action.source) ?? first;
+			// The snapshot came before the job, and an included one needs an earlier job that it was made from.
+			const before = first ? opened(first) < opened(run)
+				: !complete || view.runs.some(r => r.start !== null && r.size === from?.size && opened(r) < opened(run));
+			return from !== undefined && before
+				&& started(from.size, action.max_fee, { snapshot: action.source });
 		}
-		case 'stop':
-			return source !== undefined && source.start !== null && source.state !== 'running';
-		case 'remove':
-			return source?.state === 'removed';
 		case 'snapshot': {
 			// A receipt has no name, so it can't confirm a snapshot that is no longer listed.
-			const saved = snapshots.find(s => s.id === request);
 			if (!saved || !source || source.start === null || saved.name !== action.name || saved.size !== source.size) return false;
 			// Core keeps a stopped source for a day.
-			const before = source.stop === null ? undefined : source.stop + DAY;
 			return !saved.paid || (day !== undefined && opened(source) < opened(day) && atMost(day.fee, action.max_fee)
-				&& fitsTimeline({ ...view, complete }, { id: request, before }));
+				&& fits(opened(day), { before: keptUntil(source.stop) }));
 		}
 		case 'renew':
 			return day !== undefined && day.snapshot === action.source && day.id !== day.snapshot && atMost(day.fee, action.max_fee);
+	}
+	// The other commands open nothing, so no record has their ID.
+	if (run || day || saved) return false;
+	switch (action.op) {
+		case 'stop':
+			// Core ends a job at its time limit itself. A stop it accepted was recorded before then.
+			return source !== undefined && source.start !== null && source.state !== 'running'
+				&& fits(source.receipts[1].sequence, { before: source.expires });
+		case 'remove':
+			// Core removes a machine itself a day after it stopped, so it was recorded as kept before then.
+			return source?.state === 'removed' && settled !== undefined && fits(settled, { before: keptUntil(source.stop) });
 		case 'delete_snapshot':
-			return !snapshots.some(s => s.id === action.source);
+			return !source && !snapshots.some(s => s.id === action.source)
+				&& !storage.some(d => d.id === action.source && d.snapshot !== d.id);
 	}
 }
 

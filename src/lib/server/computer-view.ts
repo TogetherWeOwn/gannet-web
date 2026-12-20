@@ -69,7 +69,9 @@ type Facts = {
 	as_of: number;
 	active: number;
 	retry_at: number | null;
-	runs: (History & { state: RunState; start: number | null; stop: number | null; expires: number })[];
+	// Only a command can tell when a job without a start began, or which job took over a stopped machine.
+	// takenBy is that job's first sequence.
+	runs: (History & { state: RunState; start: number | null; stop: number | null; expires: number; began?: number; takenBy?: number })[];
 	storage: (History & { snapshot: string })[];
 	snapshots: { id: string; name: string; size: MachineSize; expires: number; paid: boolean }[];
 };
@@ -79,7 +81,7 @@ export const opened = ({ receipts }: Pick<History, 'receipts'>) => receipts[0].s
 // Core's account writer keeps these facts true together, in the part of the account a member can
 // see too. One valid record proves nothing in a view where another contradicts it.
 function requireAgreement(facts: Facts) {
-	const { as_of, active, retry_at, runs, storage, snapshots } = facts;
+	const { complete, as_of, active, retry_at, runs, storage, snapshots } = facts;
 	requireValid(runs.filter(r => r.state === 'running' || r.state === 'pending').length <= active);
 	requireValid(retry_at === null || (as_of < retry_at && retry_at <= as_of + DAY));
 	for (const { state, start, stop, expires } of runs) {
@@ -101,66 +103,97 @@ function requireAgreement(facts: Facts) {
 		requireValid(!first || (first.snapshot === first.id && opened(first) <= opened(day)));
 	}
 	requireValid(!runs.some(r => sizes.has(r.id)));
-	for (const { id, paid, expires } of snapshots) {
+	for (const { id, size, paid, expires } of snapshots) {
 		// Whoever sees a paid snapshot bought its first day or is an owner. Core renews it only in its last day.
 		if (paid) requireValid(as_of < expires && expires <= as_of + 2 * DAY && days.get(id)?.snapshot === id);
 		else requireValid(!storage.some(d => d.id === id || d.snapshot === id));
+		requireValid(!complete || runs.some(r => r.start !== null && r.size === size));
 	}
 	requireValid(fitsTimeline(facts));
 }
 
-// What a command adds about the record it opened: a time it came before, or the snapshot it used.
-type Use = { id: string; before?: number; snapshot?: string };
+// What a command adds about one receipt: a time it came before, or the snapshot it used.
+export type Use = { before?: number; snapshot?: string };
 
 const latestOf = (...times: number[]) => times.reduce((a, b) => (a > b ? a : b));
 
 // One ledger numbers every receipt in the order Core wrote them. So one clock that never runs
 // backwards must fit all of them, whichever row they are in. Give each receipt the earliest time it
 // allows. If that is too late for any receipt, no other choice fits either.
-export function fitsTimeline({ complete, as_of, runs, storage, snapshots }: Omit<Facts, 'active' | 'retry_at'>, use?: Use) {
-	// Core charges a paid day in one step.
-	if (!storage.every(d => d.receipts[1].sequence === opened(d) + 1)) return false;
-	const anytime = { opens: '', snapshot: '', earliest: 0, latest: as_of, lastOpening: as_of, waiting: 0 };
+export function fitsTimeline({ complete, as_of, runs, storage, snapshots }: Omit<Facts, 'active' | 'retry_at'>, use?: Use & { sequence: number }) {
+	// Core charges a paid day in one step. It also refuses a job, or reports its start missing, as it opens it.
+	if (![...storage, ...runs.filter(r => r.start === null)].every(r => r.receipts[1]?.sequence === opened(r) + 1)) return false;
+	const anytime = { opens: '', snapshot: '', earliest: 0, latest: as_of, commanded: false, lastCommand: as_of, notes: '', answers: '', later: 0 };
 	const events = [
 		...storage.flatMap(({ id, snapshot, receipts }) => receipts.map(({ sequence }, i) => ({
-			...anytime, sequence, ...(i === 0 && { opens: id, snapshot })
+			...anytime, sequence, ...(i === 0 && { opens: id, snapshot, commanded: true })
 		}))),
-		...runs.flatMap(({ id, start, stop, expires, receipts }) => receipts.map(({ sequence, status }, i) => ({
+		...runs.flatMap(({ id, start, stop, expires, began = start, receipts }) => receipts.map(({ sequence, status }, i) => ({
 			...anytime, sequence,
 			// A job starts as it opens. Without a start, its time limit bounds when it opened.
-			...(i === 0 && { opens: id, earliest: start ?? expires - LONGEST_JOB, latest: start ?? expires - 1 }),
-			// Core ends an overdue job before it opens anything, so nothing opened after this one ended.
-			...(i === 1 && { lastOpening: stop === null || stop === expires ? expires - 1 : stop }),
+			...(i === 0 && { opens: id, commanded: true, earliest: began ?? expires - LONGEST_JOB, latest: began ?? expires - 1 }),
+			// Core ends an overdue job before it obeys any command.
+			...(i === 1 && { lastCommand: expires - 1 }),
+			...(i === 1 && start === null && { latest: began ?? expires - 1 }),
+			// Only a command or a lost stop ends a job early. Core settles the one at once and notes the other by then.
+			...(i === 1 && stop !== null && stop < expires && { latest: stop, commanded: status === 'settled' }),
 			...(status === 'settled' && stop !== null && { earliest: stop }),
-			...(status === 'pending' ? { waiting: 1 } : receipts[i - 1]?.status === 'pending' && { waiting: -1 })
+			// Core reports a start as missing only if it can't answer within that second.
+			...(i === 2 && status === 'released' && { later: 1 }),
+			...(status === 'pending' ? { notes: id } : receipts[i - 1]?.status === 'pending' && { answers: id })
 		})))
 	].sort((a, b) => a.sequence - b.sequence);
 	if (!distinct(events.map(e => e.sequence))) return false;
+	// The last time Core can have accepted anything before each event.
+	const lastBefore = new Map<number, number>();
+	events.reduceRight((time, e) => {
+		for (const limit of [e.latest, e.lastCommand]) if (limit < time) time = limit;
+		lastBefore.set(e.sequence, time);
+		return time;
+	}, as_of);
 
 	// Core pays a snapshot for one day from its purchase. A renewal adds a day, only during the last paid
 	// one. So the listed expiry and the number of days give the purchase time, if every day is visible.
+	const never = as_of + 3 * DAY;
 	const paid = new Map([...new Set(storage.map(d => d.snapshot))].map(id => {
 		const end = snapshots.find(s => s.id === id)?.expires;
-		const days = storage.filter(d => d.snapshot === id).length;
-		return [id, { end, bought: complete && end !== undefined ? end - days * DAY : 0, until: 0 }];
+		const days = storage.filter(d => d.snapshot === id);
+		// Someone bought it from a job that Core still kept. An owner sees that job.
+		const first = days.find(d => d.id === id);
+		const sources = runs.filter(r => first && r.state !== 'refused' && r.size === first.size
+			&& opened(r) < opened(first) && !(r.takenBy && r.takenBy < opened(first)));
+		const before = complete ? latestOf(0, ...sources.map(r => (r.stop ?? as_of) + DAY)) : as_of + 1;
+		return [id, { end, before, bought: complete && end !== undefined ? end - days.length * DAY : 0, until: 0, ends: never }];
 	}));
 	// A late renewal can show that a snapshot was bought later. Then start again from that time. Each
 	// pass settles a purchase, unless the purchases push each other forever.
 	for (let passes = storage.length; passes >= 0; passes--) {
-		let clock = 0, opening = 0, waiting = 0, moved = false;
-		for (const life of paid.values()) life.until = 0;
+		let clock = 0, command = 0, moved = false;
+		const noted = new Map<string, number>();
+		for (const life of paid.values()) Object.assign(life, { until: 0, ends: never });
+		// Core renews nothing while a job awaits reconciliation. A whole paid day of that ends a snapshot, even
+		// for a member who can't see the renewals. With no expiry listed, assume the latest day that fits.
+		let blocked = 0;
+		const unblock = (time: number) => {
+			for (const life of paid.values()) {
+				const end = blocked + DAY + (life.end === undefined ? DAY : 1 + (life.end - blocked - 1) % DAY);
+				if (life.until && end <= time && end < life.ends) life.ends = end;
+			}
+		};
 		for (const event of events) {
 			const life = paid.get(event.snapshot);
 			const first = event.opens === event.snapshot;
-			if (opening > event.lastOpening) return false;
-			clock = latestOf(clock, event.earliest, life ? (first ? life.bought : life.until - DAY) : 0);
+			if (command > event.lastCommand) return false;
+			const asked = noted.get(event.answers) ?? 0;
+			clock = latestOf(clock, event.earliest, asked + event.later, life ? (first ? life.bought : life.until - DAY) : 0);
 			// Without every day, the purchase is still a whole number of days before the expiry.
 			if (life?.end !== undefined && first) clock += (life.end - clock) % DAY;
-			if (clock > event.latest || clock > as_of) return false;
-			const used = event.opens && event.opens === use?.id ? use : undefined;
+			if (clock > event.latest || clock > as_of || (life && first && clock >= life.before)) return false;
+			const used = event.sequence === use?.sequence ? use : undefined;
 			if (used?.before !== undefined && clock >= used.before) return false;
 			if (life && first) life.bought = life.until = clock;
 			const needed = first ? undefined : life ?? paid.get(used?.snapshot ?? '');
+			if (needed && clock >= needed.ends) return false;
 			if (needed && clock >= needed.until) {
 				// No visible day pays for this time. Either the purchase was later or someone else paid.
 				if (complete) {
@@ -170,14 +203,21 @@ export function fitsTimeline({ complete, as_of, runs, storage, snapshots }: Omit
 				needed.until = clock + 1 + (needed.end === undefined ? 0 : (needed.end - clock - 1) % DAY);
 			}
 			if (life) life.until += DAY;
-			if (event.opens) {
-				// Nothing new is admitted while a job awaits reconciliation.
-				if (waiting) return false;
-				opening = clock;
+			// Nothing new is admitted while a job awaits reconciliation.
+			if (event.opens && noted.size) return false;
+			if (event.notes) {
+				if (!noted.size) blocked = lastBefore.get(event.sequence)!;
+				noted.set(event.notes, clock);
 			}
-			waiting += event.waiting;
+			// Core ended every overdue job when it noted this one, before it could look again for the answer.
+			if (noted.delete(event.answers)) {
+				command = latestOf(command, asked);
+				if (!noted.size) unblock(clock);
+			}
+			if (event.commanded) command = clock;
 		}
-		if ([...paid.values()].some(({ end, until }) => end !== undefined && until > end)) return false;
+		if (noted.size) unblock(never);
+		if ([...paid.values()].some(({ end, until, ends }) => end !== undefined && (until > end || end > ends))) return false;
 		if (!moved) return true;
 	}
 	return false;
