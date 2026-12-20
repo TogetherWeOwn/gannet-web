@@ -59,6 +59,7 @@ function runState(value: unknown): RunState {
 
 export const DAY = 86400;
 const LONGEST_JOB = 7 * DAY;
+const MOST_PLANS = 5000;
 
 const distinct = (values: unknown[]) => new Set(values).size === values.length;
 
@@ -100,7 +101,7 @@ function requireAgreement(facts: Facts) {
 		sizes.set(day.snapshot, day.size);
 		// The first paid day carries the snapshot's own ID.
 		const first = days.get(day.snapshot);
-		requireValid(!first || (first.snapshot === first.id && opened(first) <= opened(day)));
+		requireValid(!first || first.snapshot === first.id);
 	}
 	requireValid(!runs.some(r => sizes.has(r.id)));
 	for (const { id, size, paid, expires } of snapshots) {
@@ -119,7 +120,7 @@ const latestOf = (...times: number[]) => times.reduce((a, b) => (a > b ? a : b))
 
 // One ledger numbers every receipt in the order Core wrote them. So one clock that never runs
 // backwards must fit all of them, whichever row they are in. Give each receipt the earliest time it
-// allows. If that is too late for any receipt, no other choice fits either.
+// allows. If that is too late for any receipt, only a later purchase or an unseen renewal can help.
 export function fitsTimeline({ complete, as_of, runs, storage, snapshots }: Omit<Facts, 'active' | 'retry_at'>, use?: Use & { sequence: number }) {
 	// Core charges a paid day in one step. It also refuses a job, or reports its start missing, as it opens it.
 	if (![...storage, ...runs.filter(r => r.start === null)].every(r => r.receipts[1]?.sequence === opened(r) + 1)) return false;
@@ -134,7 +135,6 @@ export function fitsTimeline({ complete, as_of, runs, storage, snapshots }: Omit
 			...(i === 0 && { opens: id, commanded: true, earliest: began ?? expires - LONGEST_JOB, latest: began ?? expires - 1 }),
 			// Core ends an overdue job before it obeys any command.
 			...(i === 1 && { lastCommand: expires - 1 }),
-			...(i === 1 && start === null && { latest: began ?? expires - 1 }),
 			// Only a command or a lost stop ends a job early. Core settles the one at once and notes the other by then.
 			...(i === 1 && stop !== null && stop < expires && { latest: stop, commanded: status === 'settled' }),
 			...(status === 'settled' && stop !== null && { earliest: stop }),
@@ -144,18 +144,15 @@ export function fitsTimeline({ complete, as_of, runs, storage, snapshots }: Omit
 		})))
 	].sort((a, b) => a.sequence - b.sequence);
 	if (!distinct(events.map(e => e.sequence))) return false;
-	// The last time Core can have accepted anything before each event.
-	const lastBefore = new Map<number, number>();
-	events.reduceRight((time, e) => {
-		for (const limit of [e.latest, e.lastCommand]) if (limit < time) time = limit;
-		lastBefore.set(e.sequence, time);
-		return time;
-	}, as_of);
 
-	// Core pays a snapshot for one day from its purchase. A renewal adds a day, only during the last paid
-	// one. So the listed expiry and the number of days give the purchase time, if every day is visible.
-	const never = as_of + 3 * DAY;
-	const paid = new Map([...new Set(storage.map(d => d.snapshot))].map(id => {
+	// The jobs must fit without any paid day, and then with each snapshot alone. That is quick to settle, and it
+	// finds most contradictions even in a view with too many plans to try below.
+	const names = [...new Set(storage.map(d => d.snapshot))];
+	const parts = names.length > 1 ? names.map(id => storage.filter(d => d.snapshot === id)) : names.map(() => []);
+	if (!parts.every(days => fitsTimeline({ complete, as_of, runs, storage: days, snapshots }, use))) return false;
+
+	// Core pays a snapshot for one day from its purchase. A renewal adds a day, only during the last paid one.
+	const lives = names.map(id => {
 		const end = snapshots.find(s => s.id === id)?.expires;
 		const days = storage.filter(d => d.snapshot === id);
 		// Someone bought it from a job that Core still kept. An owner sees that job.
@@ -163,62 +160,112 @@ export function fitsTimeline({ complete, as_of, runs, storage, snapshots }: Omit
 		const sources = runs.filter(r => first && r.state !== 'refused' && r.size === first.size
 			&& opened(r) < opened(first) && !(r.takenBy && r.takenBy < opened(first)));
 		const before = complete ? latestOf(0, ...sources.map(r => (r.stop ?? as_of) + DAY)) : as_of + 1;
-		return [id, { end, before, bought: complete && end !== undefined ? end - days.length * DAY : 0, until: 0, ends: never }];
-	}));
-	// A late renewal can show that a snapshot was bought later. Then start again from that time. Each
-	// pass settles a purchase, unless the purchases push each other forever.
-	for (let passes = storage.length; passes >= 0; passes--) {
-		let clock = 0, command = 0, moved = false;
-		const noted = new Map<string, number>();
-		for (const life of paid.values()) Object.assign(life, { until: 0, ends: never });
-		// Core renews nothing while a job awaits reconciliation. A whole paid day of that ends a snapshot, even
-		// for a member who can't see the renewals. With no expiry listed, assume the latest day that fits.
-		let blocked = 0;
-		const unblock = (time: number) => {
-			for (const life of paid.values()) {
-				const end = blocked + DAY + (life.end === undefined ? DAY : 1 + (life.end - blocked - 1) % DAY);
-				if (life.until && end <= time && end < life.ends) life.ends = end;
-			}
+		const lastUse = latestOf(...days.map(opened), ...(use?.snapshot === id ? [use.sequence] : []));
+		return { id, end, before, first, lastUse, seen: days.length };
+	});
+	type Life = (typeof lives)[number];
+
+	// Core numbers the two receipts of a paid day together, and sells none while a job awaits reconciliation.
+	// So this many days that a member can't see fit in front of each event.
+	const waiting = new Set<string>();
+	const room: number[] = [];
+	for (const [i, { sequence, opens, notes, answers }] of events.entries()) {
+		room.push(complete || waiting.size ? 0 : (sequence - (events[i - 1]?.sequence ?? 0) - 1) / 2);
+		// Nothing new is admitted then either.
+		if (opens && waiting.size) return false;
+		if (notes) waiting.add(notes);
+		waiting.delete(answers);
+	}
+
+	// The snapshots that need a purchase no earlier than some time, and the ones that got an unseen day in front of each event.
+	type Plan = { purchases: Map<string, number>; unseen: string[][] };
+	// Why a plan fails: this snapshot needs one more day in front of this event, or a purchase at this time.
+	type Need = { life: Life; event: number; purchase?: number };
+	// Gives everything in the plan its earliest time.
+	function walk({ purchases, unseen }: Plan): boolean | Need {
+		const paid = new Map<string, { bought: number; until: number }>(), noted = new Map<string, number>();
+		let clock = 0, command = 0;
+		const nextDay = ({ id, end }: Life) => {
+			const last = paid.get(id);
+			if (last) return latestOf(clock, last.until - DAY);
+			const time = latestOf(clock, purchases.get(id) ?? 0);
+			// The purchase is a whole number of days before a listed expiry.
+			return time + (end === undefined ? 0 : (end - time) % DAY);
 		};
-		for (const event of events) {
-			const life = paid.get(event.snapshot);
+		const pay = ({ id }: Life) => {
+			const { bought, until } = paid.get(id) ?? { bought: clock, until: clock };
+			paid.set(id, { bought, until: until + DAY });
+		};
+		const daysOf = ({ id, seen }: Life) => unseen.flat().filter(other => other === id).length + seen;
+		for (const [i, event] of events.entries()) {
+			const days = lives.flatMap(life => unseen[i].filter(id => id === life.id).map(() => life));
+			while (days.length) {
+				const life = days.reduce((a, b) => (nextDay(b) < nextDay(a) ? b : a));
+				days.splice(days.indexOf(life), 1);
+				clock = command = nextDay(life);
+				pay(life);
+			}
+
+			const life = lives.find(l => l.id === event.snapshot);
 			const first = event.opens === event.snapshot;
 			if (command > event.lastCommand) return false;
 			const asked = noted.get(event.answers) ?? 0;
-			clock = latestOf(clock, event.earliest, asked + event.later, life ? (first ? life.bought : life.until - DAY) : 0);
-			// Without every day, the purchase is still a whole number of days before the expiry.
-			if (life?.end !== undefined && first) clock += (life.end - clock) % DAY;
+			clock = latestOf(clock, event.earliest, asked + event.later);
+			if (life && !first && !paid.has(life.id)) return { life, event: i };
+			if (life) clock = nextDay(life);
+			// No plan can pay for more days than the listed expiry has.
+			if (life && first && life.end !== undefined && clock + daysOf(life) * DAY > life.end) return false;
 			if (clock > event.latest || clock > as_of || (life && first && clock >= life.before)) return false;
-			const used = event.sequence === use?.sequence ? use : undefined;
-			if (used?.before !== undefined && clock >= used.before) return false;
-			if (life && first) life.bought = life.until = clock;
-			const needed = first ? undefined : life ?? paid.get(used?.snapshot ?? '');
-			if (needed && clock >= needed.ends) return false;
-			if (needed && clock >= needed.until) {
-				// No visible day pays for this time. Either the purchase was later or someone else paid.
-				if (complete) {
-					needed.bought += clock - needed.until + 1;
-					moved = true;
-				}
-				needed.until = clock + 1 + (needed.end === undefined ? 0 : (needed.end - clock - 1) % DAY);
+			if (event.sequence === use?.sequence && use.before !== undefined && clock >= use.before) return false;
+			const over = lives.flatMap(l => {
+				const last = paid.get(l.id);
+				const lasting = last && (l.end === undefined ? event.sequence <= l.lastUse : last.until < l.end);
+				return lasting && clock >= last.until ? [{ life: l, ...last }] : [];
+			});
+			if (over.length) {
+				// To start with the one that ended first takes the fewest plans.
+				const { life, bought, until } = over.reduce((a, b) => (b.until < a.until ? b : a));
+				return { life, event: i, purchase: bought + clock - until + 1 };
 			}
-			if (life) life.until += DAY;
-			// Nothing new is admitted while a job awaits reconciliation.
-			if (event.opens && noted.size) return false;
-			if (event.notes) {
-				if (!noted.size) blocked = lastBefore.get(event.sequence)!;
-				noted.set(event.notes, clock);
-			}
+			if (life) pay(life);
+			if (event.notes) noted.set(event.notes, clock);
 			// Core ended every overdue job when it noted this one, before it could look again for the answer.
-			if (noted.delete(event.answers)) {
-				command = latestOf(command, asked);
-				if (!noted.size) unblock(clock);
-			}
+			if (noted.delete(event.answers)) command = latestOf(command, asked);
 			if (event.commanded) command = clock;
 		}
-		if (noted.size) unblock(never);
-		if ([...paid.values()].some(({ end, until, ends }) => end !== undefined && (until > end || end > ends))) return false;
-		if (!moved) return true;
+		for (const life of lives) {
+			const { end } = life, { bought, until } = paid.get(life.id)!;
+			if (end === undefined || until === end) continue;
+			// Others can have renewed a snapshot since the last receipt that a member sees.
+			if (complete || waiting.size) return { life, event: events.length - 1, purchase: bought + end - until };
+		}
+		return true;
+	}
+	// More days or a later purchase never make anything else earlier. So these are all the ways to go on.
+	function* improve({ purchases, unseen }: Plan, { life, event, purchase }: Need): Generator<Plan> {
+		// Days before the first visible one can't help an unseen purchase. A later purchase does the same.
+		const from = life.first || unseen.some(ids => ids.includes(life.id)) ? events.findIndex(e => e.snapshot === life.id) : -1;
+		for (let i = event; i > from; i--) {
+			if (unseen[i].length + 1 <= room[i]) yield { purchases, unseen: unseen.map((ids, j) => (i === j ? [...ids, life.id].sort() : ids)) };
+		}
+		if (purchase !== undefined) yield { purchases: new Map(purchases).set(life.id, purchase), unseen };
+	}
+
+	const plans = [[{ purchases: new Map(), unseen: events.map(() => []) }].values() as Iterator<Plan>];
+	const tried = new Set<string>();
+	while (plans.length) {
+		const { value: plan, done } = plans[plans.length - 1].next();
+		if (done) plans.pop();
+		else {
+			const key = JSON.stringify([[...plan.purchases], plan.unseen]);
+			if (tried.has(key)) continue;
+			// A large view can allow more plans than are worth trying. Then Web can't call it a contradiction.
+			if (tried.size === MOST_PLANS) return !complete;
+			tried.add(key);
+			const need = walk(plan);
+			if (need === true) return true;
+			if (need) plans.push(improve(plan, need));
+		}
 	}
 	return false;
 }
