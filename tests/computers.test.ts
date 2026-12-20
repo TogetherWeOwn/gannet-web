@@ -85,13 +85,13 @@ const removed = (view: ReturnType<typeof fixtureView>) => ({ ...view, runs: view
 
 const reordered = (view: any) => ({ ...view, runs: view.runs.toReversed(), storage: view.storage.toReversed(), snapshots: view.snapshots.toReversed() });
 
-async function act(input: Parameters<typeof computers>[2], view: object) {
+async function act(input: Parameters<typeof computers>[2], view: object, role: 'owner' | 'member' = 'owner') {
 	let sent = 0;
 	const service = { fetch: async () => {
 		sent++;
 		return Response.json({ ...view, user: users.ana });
 	} };
-	const { state } = await computers({ env: { GATEWAY: service, GANNET_COMPUTER_KEYS: JSON.stringify([binding]) } }, owner, input);
+	const { state } = await computers({ env: { GATEWAY: service, GANNET_COMPUTER_KEYS: JSON.stringify([binding]) } }, { ...owner, role }, input);
 	assert.equal(sent, 1, 'a command is sent once, confirmed or not');
 	return state;
 }
@@ -132,7 +132,11 @@ const one = (changes: object, pending = false) => {
 	return { ...fixtureView('one', pending), runs: [{ ...run, ...changes }, ...rest] };
 };
 const sized = (size: string) => one({ size, receipts: fixtureView('one').runs[0].receipts.map(r => ({ ...r, item: { ...r.item, size } })) });
-const held = { ...snapshot, id: 'saved', paid: true, expires: now + 100 };
+// Core pays a snapshot for one day from its purchase and adds a day with each renewal. It is bought
+// here after the kept machine's settlement, so at the earliest when that machine stopped.
+const DAY = 86400;
+const until = (expires: number) => ({ ...snapshot, id: 'saved', paid: true, expires });
+const held = until(now - 2000 + DAY);
 const refusedResume: any = await computerFixture('refused', { request: 'two', action: { op: 'resume', source: kept, seconds: 3600, max_fee: '0.000000000000' } }).json();
 
 const fee = '0.150000000000';
@@ -155,7 +159,25 @@ const lost = (at: number[]) => paidJob('three', {
 	start: now - 5, stop: now - 4,
 	receipts: histories([startReceipts[0], { ...startReceipts[0], status: 'pending', reason: 'usage_unknown', disputed: startReceipts[0].held, held: undefined, event: 'vm-pending:b' }, startReceipts[1]], 'three', 'default', at)
 });
-const extended = { snapshots: [held], storage: [day('saved', 'saved'), day('two', 'saved')] };
+const extended = { snapshots: [until(now - 2000 + 2 * DAY)], storage: [day('saved', 'saved'), day('two', 'saved')] };
+// Three paid days need more than one real day, so the first two came before the kept machine.
+const renewed = {
+	...fixtureView(), runs: fixtureView().runs.filter(r => r.id === kept),
+	snapshots: [until(now - 90000 + 3 * DAY)], storage: [day('saved', 'saved', 'default', 1), day('two', 'saved', 'default', 3), day('three', 'saved', 'default', 11)]
+};
+// A job of one second. A purchase between its two receipts can only have been made in that second.
+const second = (id: string, start: number, at: number | number[]) => paidJob(id, { state: 'removed', start, stop: start + 1, expires: start + 1 }, 'default', at);
+const buying = second('four', now, [9, 13]);
+const later = (at: number, storage: object[], expires?: number) => ({
+	...fixtureView(), as_of: at + 1, runs: [buying, second('five', at, [14, 17])], storage, snapshots: expires === undefined ? [] : [until(expires)]
+});
+const removedAll = fixtureView().runs.map(r => ({ ...r, state: 'removed' }));
+const startedAt = (start: number) => ({
+	...fixtureView(), as_of: start + 1, runs: [buying, paidJob('two', { start, stop: start + 1, expires: start + 3600 })], storage: [day('saved', 'saved')]
+});
+const savedAt = (at: number) => ({
+	...fixtureView(), as_of: now + DAY + 1, runs: [second('four', now, 1)], snapshots: [{ ...snapshot, paid: true, expires: at + DAY }], storage: [day('snap', 'snap')]
+});
 
 for (const [name, input, view] of [
 	['a large computer', { ...create, action: { ...create.action, size: 'large' } }, sized('large')],
@@ -175,7 +197,8 @@ for (const [name, input, view] of [
 	['an included snapshot under a higher authorized fee', buy(), world({ snapshots: [snapshot] })],
 	['a renewal at exactly the authorized fee', extend(), world(extended)],
 	['a renewal replayed after the snapshot was deleted', extend(), world({ storage: extended.storage })],
-	['a renewal replayed after another renewal, listed first', extend(), world({ ...extended, storage: [day('three', 'saved'), day('two', 'saved'), day('saved', 'saved')] })],
+	['a renewal replayed after another renewal', extend(), renewed],
+	['a renewal replayed after another renewal and deletion', extend(), { ...renewed, snapshots: [] }],
 	['a snapshot replayed after its source was removed', save, gone(world({ snapshots: [snapshot] }))],
 	['a paid snapshot replayed after its source was removed', buy(), gone(world(bought))],
 	['a paid snapshot replayed while its source awaits a stop', buy({ source: 'one' }), {
@@ -184,9 +207,14 @@ for (const [name, input, view] of [
 	['a start from an included snapshot', begin('resume', { source: 'snap' }), world({ runs: [paidJob('two')], snapshots: [snapshot] })],
 	['a start replayed after its snapshot was renewed and deleted', begin('resume', { source: 'saved' }), world({ runs: [paidJob('two')], storage: [day('three', 'saved'), day('saved', 'saved')] })],
 	['a fork replayed after its source stopped', begin('fork', { source: 'three' }), world({ runs: [paidJob('two'), paidJob('three', { start: now - 5, stop: now - 4, expires: now }, 'default', 13)] })],
-	['a renewal beside a later one', extend(), world({ ...extended, storage: [day('three', 'saved', 'default', 13), ...extended.storage] })],
-	['a renewal that keeps the snapshot for two full days', extend(), world({ ...extended, snapshots: [{ ...held, expires: now + 2 * 86400 }] })],
-	['a renewal beside one whose first purchase someone else made', extend(), world({ ...extended, storage: [day('three', 'other', 'default', 9), ...extended.storage] })],
+	['a renewal of a snapshot bought the second the machine stopped', extend(), world({ ...extended, snapshots: [until(now - 2800 + 2 * DAY)] })],
+	['a job beside a renewed snapshot', begin('create'), { ...world({ ...extended, storage: [day('saved', 'saved'), day('more', 'saved', 'default', 13)] }), runs: [paidJob('two'), ...fixtureView().runs] }],
+	['a renewal in the last second of the paid day', extend(), later(now + DAY - 1, extended.storage, now + 2 * DAY)],
+	['the same after the snapshot was deleted', extend(), later(now + DAY - 1, extended.storage)],
+	['a renewal a day and an hour after the settlement before the purchase', extend(), { ...fixtureView(), as_of: now - 2800 + DAY + 3601, runs: [...removedAll, second('five', now - 2800 + DAY + 3600, [14, 17])], storage: extended.storage }],
+	['a start in the last second of the paid day', begin('resume', { source: 'saved' }), startedAt(now + DAY - 1)],
+	['a paid snapshot bought in the last second before its source was removed', buy({ source: 'four' }), savedAt(now + DAY)],
+	['a renewal that keeps the snapshot for two full days', extend(), world({ ...extended, snapshots: [until(now + 2 * DAY)] })],
 	['a job started the second another stopped', begin('create'), world({ runs: [paidJob('two'), paidJob('three', { start: now - 2, stop: now - 1 }, 'default', 13)] })],
 	['a job started the second another was about to stop', begin('create'), world({ runs: [paidJob('two'), paidJob('three', { start: now - 2, stop: now - 1 }, 'default', [13, 17])] })],
 	['a job opened after a lost stop was found', begin('create'), world({ runs: [paidJob('two'), lost([11, 12, 13])] })],
@@ -228,7 +256,7 @@ for (const [name, input, view] of [
 	['a snapshot charge without the snapshot', buy(), world({ storage: bought.storage })],
 	['a renewal receipt for another snapshot', extend(), world({ ...extended, storage: [day('saved', 'saved'), day('two', 'other')] })],
 	['a renewal above the authorized fee by the smallest unit', extend({ max_fee: '0.079999999999' }), world(extended)],
-	['a renewal of an included snapshot', extend(), world({ ...extended, snapshots: [{ ...held, paid: false }] })],
+	['a renewal of an included snapshot', extend(), world({ ...extended, snapshots: [{ ...extended.snapshots[0], paid: false }] })],
 	['a renewal billed at another size', extend(), world({ ...extended, storage: [day('two', 'saved', 'large')] })],
 	['a renewal without its receipt', extend(), world({ snapshots: [held], storage: [day('saved', 'saved')] })],
 	['a snapshot of a refused job that never started', { ...save, action: { ...save.action, source: 'two' } }, { ...refusedResume, snapshots: [snapshot] }],
@@ -244,15 +272,16 @@ for (const [name, input, view] of [
 	['a resume that began before its source stopped', begin('resume', { source: 'three' }), { ...fixtureView('two', true), runs: [unfound, paidJob('three', { state: 'removed', start: now - 4, stop: now - 3 }, 'default', 3)] }],
 	['a start from a snapshot bought later', begin('resume', { source: 'saved' }), world({ runs: [paidJob('two')], storage: [day('saved', 'saved', 'default', 17)] })],
 	['a start from a snapshot known only by a renewal', begin('resume', { source: 'saved' }), world({ runs: [paidJob('two')], storage: [day('three', 'saved')] })],
-	['a renewal without the first paid day', extend(), world({ storage: [day('two', 'saved')] })],
+	['a start from a paid snapshot that had expired', begin('resume', { source: 'saved' }), startedAt(now + DAY)],
+	['a paid snapshot of a machine already removed', buy({ source: 'four' }), savedAt(now + DAY + 1)],
 	['a renewal recorded before the first paid day', extend(), world({ ...extended, storage: [day('two', 'saved', 'default', 9), day('saved', 'saved')] })],
 	['a renewal of a snapshot whose first receipt is itself a renewal', extend(), world({ storage: [day('saved', 'snap'), day('two', 'saved')] })],
 	...[[0, 1], [1, 0]].flatMap(([a, b]) => {
 		const billed = [day('saved', 'saved', 'large'), day('two', 'saved')];
-		const later = [day('saved', 'saved'), day('three', 'saved', 'large')];
+		const resized = [day('saved', 'saved'), day('three', 'saved', 'large')];
 		return [
 			[`a renewal after deletion at another size than the first paid day, row ${a} first`, extend(), world({ storage: [billed[a], billed[b]] })],
-			[`a start from a snapshot billed at two sizes, row ${a} first`, begin('resume', { source: 'saved' }), world({ runs: [paidJob('two')], storage: [later[a], later[b]] })]
+			[`a start from a snapshot billed at two sizes, row ${a} first`, begin('resume', { source: 'saved' }), world({ runs: [paidJob('two')], storage: [resized[a], resized[b]] })]
 		] as [string, Command, object][];
 	})
 ] as [string, Command, object][]) {
@@ -291,12 +320,22 @@ for (const [name, input, view] of [
 	['a job started before an earlier settlement could be recorded', begin('create'), world({ runs: [paidJob('two'), paidJob('three', { start: now - 2801, stop: now - 2800 }, 'default', 9)] })],
 	['a job opened while one past its time limit still ran', begin('create'), world({ runs: [paidJob('two'), paidJob('three', { start: now - 2, stop: now - 1, expires: now - 1 }, 'default', [13, 17])] })],
 	['a job opened after another stopped but before that was recorded', begin('create'), world({ runs: [paidJob('two'), paidJob('three', { start: now - 3, stop: now - 2 }, 'default', [13, 17])] })],
-	['another renewal came before the first paid day', extend(), world({ ...extended, storage: [day('three', 'saved', 'default', 9), ...extended.storage] })],
+	['another renewal came before the first paid day', begin('create'), { ...world({ ...extended, storage: [day('saved', 'saved'), day('more', 'saved', 'default', 9)] }), runs: [paidJob('two'), ...fixtureView().runs] }],
 	['the renewal came before the first paid day', extend(), world({ ...extended, storage: [day('two', 'saved', 'default', 9), day('saved', 'saved')] })],
 	['a deleted snapshot was renewed before its first paid day', begin('create'), { ...started, storage: [day('three', 'saved', 'default', 9), day('saved', 'saved')] }],
 	['a renewal was itself renewed', begin('create'), { ...started, storage: [day('saved', 'other'), day('three', 'saved')] }],
 	['a paid day closed after another record opened', begin('create'), { ...started, storage: [day('saved', 'saved', 'default', [13, 17])] }],
-	['a snapshot is paid for more than two days ahead', extend(), world({ ...extended, snapshots: [{ ...held, expires: now + 2 * 86400 + 1 }] })],
+	['a snapshot is paid for more than two days ahead', extend(), world({ ...extended, snapshots: [until(now + 2 * DAY + 1)] })],
+	['two paid days end a second before the first could', extend(), world({ ...extended, snapshots: [until(now - 2800 + 2 * DAY - 1)] })],
+	['three paid days were bought within hours', extend(), world({ snapshots: [until(now + 2 * DAY)], storage: [...extended.storage, day('three', 'saved', 'default', 13)] })],
+	['three paid days of a deleted snapshot were bought within hours', extend(), world({ storage: [...extended.storage, day('three', 'saved', 'default', 13)] })],
+	['one paid day lasts for two', begin('create'), { ...started, snapshots: [until(now - 2000 + 2 * DAY)], storage: [day('saved', 'saved')] }],
+	['two paid days last for one', extend(), world({ ...extended, snapshots: [held] })],
+	['one paid day ended before the settlement in front of it', save, world({ snapshots: [snapshot, { ...until(now - 2801 + DAY), name: 'other' }], storage: [day('saved', 'saved')] })],
+	['a snapshot was bought after a later job started', begin('create'), { ...started, snapshots: [until(now + DAY)], storage: [day('saved', 'saved')] }],
+	['a snapshot was renewed the second it expired', extend(), later(now + DAY, extended.storage, now + 2 * DAY)],
+	['a deleted snapshot was renewed the second it expired', extend(), later(now + DAY, extended.storage)],
+	['a renewal has no first paid day', extend(), world({ storage: [day('two', 'saved')] })],
 	['a start could be retried already', create, { ...fixtureView('one'), retry_at: now }],
 	['a start has to wait for more than a day', create, { ...fixtureView('one'), retry_at: now + 86401 }]
 ] as [string, Command, object][]) {
@@ -304,6 +343,45 @@ for (const [name, input, view] of [
 		for (const reply of [view, reordered(view)]) {
 			assert.equal(await act(input, reply), 'unknown');
 			assert.equal(await act(undefined, reply), 'unknown');
+		}
+	});
+}
+
+// An owner sees every paid day. A member doesn't see one that an owner bought for them.
+const hidden = later(now + DAY + 5, extended.storage, now + 3 * DAY);
+for (const [name, input, view] of [
+	['an unseen renewal', begin('create'), { ...started, snapshots: [until(now - 2000 + 2 * DAY)], storage: [day('saved', 'saved')] }],
+	['an unseen renewal, the snapshot bought the second the machine stopped', save, world({ snapshots: [snapshot, { ...until(now - 2800 + 2 * DAY), name: 'other' }], storage: [day('saved', 'saved')] })],
+	['an unseen renewal between two others', extend(), hidden],
+	['the same after the snapshot was deleted', extend(), { ...hidden, snapshots: [] }],
+	['a renewal whose first paid day is unseen', extend(), world({ storage: [day('two', 'saved')] })],
+	['a job beside such a renewal', begin('create'), { ...started, storage: [day('three', 'saved', 'default', 11)] }]
+] as [string, Command, object][]) {
+	test(`${name}: possible for a member, not for an owner`, async () => {
+		for (const reply of [view, reordered(view)]) for (const command of [input, undefined]) {
+			assert.equal(await act(command, reply, 'member'), 'ready');
+			assert.equal(await act(command, reply), 'unknown');
+		}
+	});
+}
+for (const [name, input, view] of [
+	['an unseen renewal can\'t move the purchase before the settlement in front of it', begin('create'), { ...started, snapshots: [until(now - 2801 + 2 * DAY)], storage: [day('saved', 'saved')] }],
+	['an unseen renewal can\'t be paid for more than two days ahead', save, world({ snapshots: [snapshot, { ...until(now + 3 * DAY), name: 'other' }], storage: [day('saved', 'saved')] })],
+	['two visible days end a second before the first could', extend(), world({ ...extended, snapshots: [until(now - 2801 + 2 * DAY)] })],
+	['two visible days last for one', extend(), world({ ...extended, snapshots: [held] })],
+	['three visible days were bought within hours', extend(), world({ storage: [...extended.storage, day('three', 'saved', 'default', 13)] })],
+	['three visible renewals were bought within hours', extend(), world({ storage: [day('two', 'saved'), day('three', 'saved', 'default', 11), day('more', 'saved', 'default', 13)] })],
+	['two visible renewals were bought in one paid day', extend(), { ...hidden, as_of: now + DAY + 9, runs: [...hidden.runs, second('six', now + DAY + 8, [18, 21])], storage: [...hidden.storage, day('three', 'saved', 'default', 19)] }],
+	['two visible renewals in one paid day, with an unseen one after them', extend(), {
+		...hidden, as_of: now + 2 * DAY + 1, snapshots: [until(now + 4 * DAY)],
+		runs: [...hidden.runs, second('six', now + DAY + 8, [18, 21])], storage: [...hidden.storage, day('three', 'saved', 'default', 19)]
+	}],
+	['a visible renewal came before the visible purchase', begin('create'), { ...started, storage: [day('three', 'saved', 'default', 9), day('saved', 'saved')] }],
+	['a visible renewal was itself renewed', begin('create'), { ...started, storage: [day('saved', 'other'), day('three', 'saved')] }]
+] as [string, Command, object][]) {
+	test(`${name}: withheld from a member too`, async () => {
+		for (const reply of [view, reordered(view)]) for (const command of [input, undefined]) for (const role of ['owner', 'member'] as const) {
+			assert.equal(await act(command, reply, role), 'unknown');
 		}
 	});
 }
@@ -317,7 +395,7 @@ test('fees compare by value, so padding the contract allows is not damage', asyn
 	const reply = (startFee: string, dayFee: string) => computerView(JSON.stringify({
 		...view, account: start[0].account, as_of: 1,
 		runs: [{ ...view.runs[0], id: start[0].request, start: 0, stop: 1, expires: 3600, fee: startFee, receipts: start }],
-		storage: [{ id: snapshot_day[0].request, snapshot: 'extra', fee: dayFee, receipts: snapshot_day }]
+		storage: [{ id: snapshot_day[0].request, snapshot: snapshot_day[0].request, fee: dayFee, receipts: snapshot_day }]
 	}), start[0].account);
 	await reply('0.150000000000', '0.080000000000');
 	await reply('000.150000000000', '000.080000000000');
