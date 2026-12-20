@@ -1,6 +1,6 @@
 import { atMost } from '../computer-fee.ts';
 import { seatsFrom as positiveInteger, type Amount, type MachineSize } from '../contract.ts';
-import { amount, computerView, DAY, identifier, opened, size } from './computer-view.ts';
+import { amount, computerView, DAY, fitsTimeline, identifier, opened, size } from './computer-view.ts';
 import type { Access } from './session.ts';
 
 type Binding = {
@@ -87,7 +87,8 @@ type View = Awaited<ReturnType<typeof computerView>>;
 // the reply it gave when it accepted the command. So find the command's result in today's records and
 // check every term the customer set. The source may since have been removed or expired. Check from its
 // history that it was usable then, not that it is now. computerView has checked the records together.
-function confirms({ as_of, runs, snapshots, storage }: View, { request, action }: Command): boolean {
+function confirms(view: View, { request, action }: Command, complete: boolean): boolean {
+	const { as_of, runs, snapshots, storage } = view;
 	const run = runs.find(r => r.id === request);
 	const day = storage.find(d => d.id === request);
 	const source = 'source' in action ? runs.find(r => r.id === action.source) : undefined;
@@ -118,7 +119,8 @@ function confirms({ as_of, runs, snapshots, storage }: View, { request, action }
 			// A paid snapshot can expire before a replay. Its first paid day still names the size.
 			const first = storage.find(d => d.id === action.source && d.snapshot === action.source);
 			const saved = snapshots.find(s => s.id === action.source) ?? first;
-			return saved !== undefined && (!first || opened(first) < opened(run)) && started(saved.size, action);
+			return saved !== undefined && (!first || opened(first) < opened(run)) && started(saved.size, action)
+				&& fitsTimeline({ ...view, complete }, { id: request, snapshot: action.source });
 		}
 		case 'stop':
 			return source !== undefined && source.start !== null && source.state !== 'running';
@@ -128,12 +130,13 @@ function confirms({ as_of, runs, snapshots, storage }: View, { request, action }
 			// A receipt has no name, so it can't confirm a snapshot that is no longer listed.
 			const saved = snapshots.find(s => s.id === request);
 			if (!saved || !source || source.start === null || saved.name !== action.name || saved.size !== source.size) return false;
-			return !saved.paid || (day !== undefined && opened(source) < opened(day) && atMost(day.fee, action.max_fee));
+			// Core keeps a stopped source for a day.
+			const before = source.stop === null ? undefined : source.stop + DAY;
+			return !saved.paid || (day !== undefined && opened(source) < opened(day) && atMost(day.fee, action.max_fee)
+				&& fitsTimeline({ ...view, complete }, { id: request, before }));
 		}
-		case 'renew': {
-			const first = storage.find(d => d.id === action.source && d.snapshot === action.source);
-			return first !== undefined && day?.snapshot === action.source && opened(first) < opened(day) && atMost(day.fee, action.max_fee);
-		}
+		case 'renew':
+			return day !== undefined && day.snapshot === action.source && day.id !== day.snapshot && atMost(day.fee, action.max_fee);
 		case 'delete_snapshot':
 			return !snapshots.some(s => s.id === action.source);
 	}
@@ -150,7 +153,7 @@ export async function computers(platform: unknown, access: Access, input?: Comma
 		if (response.status !== 200) return { state: 'unknown' } as const;
 		const text = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(await response.arrayBuffer());
 		const view = await computerView(text, core, access.role, fixture ? undefined : access.user.id);
-		if (input && !confirms(view, input)) return { state: 'unknown' } as const;
+		if (input && !confirms(view, input, access.role === 'owner')) return { state: 'unknown' } as const;
 		return { state: 'ready', view, fixture } as const;
 	} catch {
 		return { state: 'unknown' } as const;

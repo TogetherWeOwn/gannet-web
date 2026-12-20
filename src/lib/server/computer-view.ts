@@ -64,6 +64,8 @@ const distinct = (values: unknown[]) => new Set(values).size === values.length;
 
 type History = { id: string; size: MachineSize; receipts: { sequence: number; status: string }[] };
 type Facts = {
+	// An owner sees every record. A member doesn't see what others bought, even for their own snapshot.
+	complete: boolean;
 	as_of: number;
 	active: number;
 	retry_at: number | null;
@@ -94,7 +96,7 @@ function requireAgreement(facts: Facts) {
 	for (const day of storage) {
 		requireValid((sizes.get(day.snapshot) ?? day.size) === day.size);
 		sizes.set(day.snapshot, day.size);
-		// The first paid day carries the snapshot's own ID. A member can't see one that someone else bought.
+		// The first paid day carries the snapshot's own ID.
 		const first = days.get(day.snapshot);
 		requireValid(!first || (first.snapshot === first.id && opened(first) <= opened(day)));
 	}
@@ -104,43 +106,81 @@ function requireAgreement(facts: Facts) {
 		if (paid) requireValid(as_of < expires && expires <= as_of + 2 * DAY && days.get(id)?.snapshot === id);
 		else requireValid(!storage.some(d => d.id === id || d.snapshot === id));
 	}
-	requireTimeline(facts);
+	requireValid(fitsTimeline(facts));
 }
+
+// What a command adds about the record it opened: a time it came before, or the snapshot it used.
+type Use = { id: string; before?: number; snapshot?: string };
+
+const latestOf = (...times: number[]) => times.reduce((a, b) => (a > b ? a : b));
 
 // One ledger numbers every receipt in the order Core wrote them. So one clock that never runs
 // backwards must fit all of them, whichever row they are in. Give each receipt the earliest time it
 // allows. If that is too late for any receipt, no other choice fits either.
-function requireTimeline({ as_of, runs, storage }: Facts) {
-	const anytime = { opens: false, earliest: 0, latest: as_of, lastOpening: as_of, waiting: 0 };
+export function fitsTimeline({ complete, as_of, runs, storage, snapshots }: Omit<Facts, 'active' | 'retry_at'>, use?: Use) {
+	// Core charges a paid day in one step.
+	if (!storage.every(d => d.receipts[1].sequence === opened(d) + 1)) return false;
+	const anytime = { opens: '', snapshot: '', earliest: 0, latest: as_of, lastOpening: as_of, waiting: 0 };
 	const events = [
-		...storage.flatMap(({ receipts }) => {
-			// Core charges a paid day in one step.
-			requireValid(receipts[1].sequence === receipts[0].sequence + 1);
-			return receipts.map(({ sequence }, i) => ({ ...anytime, sequence, opens: i === 0 }));
-		}),
-		...runs.flatMap(({ start, stop, expires, receipts }) => receipts.map(({ sequence, status }, i) => ({
+		...storage.flatMap(({ id, snapshot, receipts }) => receipts.map(({ sequence }, i) => ({
+			...anytime, sequence, ...(i === 0 && { opens: id, snapshot })
+		}))),
+		...runs.flatMap(({ id, start, stop, expires, receipts }) => receipts.map(({ sequence, status }, i) => ({
 			...anytime, sequence,
 			// A job starts as it opens. Without a start, its time limit bounds when it opened.
-			...(i === 0 && { opens: true, earliest: start ?? expires - LONGEST_JOB, latest: start ?? expires - 1 }),
+			...(i === 0 && { opens: id, earliest: start ?? expires - LONGEST_JOB, latest: start ?? expires - 1 }),
 			// Core ends an overdue job before it opens anything, so nothing opened after this one ended.
 			...(i === 1 && { lastOpening: stop === null || stop === expires ? expires - 1 : stop }),
 			...(status === 'settled' && stop !== null && { earliest: stop }),
 			...(status === 'pending' ? { waiting: 1 } : receipts[i - 1]?.status === 'pending' && { waiting: -1 })
 		})))
 	].sort((a, b) => a.sequence - b.sequence);
-	requireValid(distinct(events.map(e => e.sequence)));
-	let clock = 0, opening = 0, waiting = 0;
-	for (const event of events) {
-		requireValid(opening <= event.lastOpening);
-		if (clock < event.earliest) clock = event.earliest;
-		requireValid(clock <= event.latest && clock <= as_of);
-		if (event.opens) {
-			// Nothing new is admitted while a job awaits reconciliation.
-			requireValid(waiting === 0);
-			opening = clock;
+	if (!distinct(events.map(e => e.sequence))) return false;
+
+	// Core pays a snapshot for one day from its purchase. A renewal adds a day, only during the last paid
+	// one. So the listed expiry and the number of days give the purchase time, if every day is visible.
+	const paid = new Map([...new Set(storage.map(d => d.snapshot))].map(id => {
+		const end = snapshots.find(s => s.id === id)?.expires;
+		const days = storage.filter(d => d.snapshot === id).length;
+		return [id, { end, bought: complete && end !== undefined ? end - days * DAY : 0, until: 0 }];
+	}));
+	// A late renewal can show that a snapshot was bought later. Then start again from that time. Each
+	// pass settles a purchase, unless the purchases push each other forever.
+	for (let passes = storage.length; passes >= 0; passes--) {
+		let clock = 0, opening = 0, waiting = 0, moved = false;
+		for (const life of paid.values()) life.until = 0;
+		for (const event of events) {
+			const life = paid.get(event.snapshot);
+			const first = event.opens === event.snapshot;
+			if (opening > event.lastOpening) return false;
+			clock = latestOf(clock, event.earliest, life ? (first ? life.bought : life.until - DAY) : 0);
+			// Without every day, the purchase is still a whole number of days before the expiry.
+			if (life?.end !== undefined && first) clock += (life.end - clock) % DAY;
+			if (clock > event.latest || clock > as_of) return false;
+			const used = event.opens && event.opens === use?.id ? use : undefined;
+			if (used?.before !== undefined && clock >= used.before) return false;
+			if (life && first) life.bought = life.until = clock;
+			const needed = first ? undefined : life ?? paid.get(used?.snapshot ?? '');
+			if (needed && clock >= needed.until) {
+				// No visible day pays for this time. Either the purchase was later or someone else paid.
+				if (complete) {
+					needed.bought += clock - needed.until + 1;
+					moved = true;
+				}
+				needed.until = clock + 1 + (needed.end === undefined ? 0 : (needed.end - clock - 1) % DAY);
+			}
+			if (life) life.until += DAY;
+			if (event.opens) {
+				// Nothing new is admitted while a job awaits reconciliation.
+				if (waiting) return false;
+				opening = clock;
+			}
+			waiting += event.waiting;
 		}
-		waiting += event.waiting;
+		if ([...paid.values()].some(({ end, until }) => end !== undefined && until > end)) return false;
+		if (!moved) return true;
 	}
+	return false;
 }
 
 // Core embeds rc.4 histories in a compact JSON envelope. Reject lossy numbers and duplicate
@@ -209,7 +249,7 @@ export async function computerView(text: string, account: string, role: 'owner' 
 	const as_of = instant(data.as_of);
 	const active = count(data.active);
 	const retry_at = data.retry_at === null ? null : instant(data.retry_at);
-	requireAgreement({ as_of, active, retry_at, runs, storage, snapshots });
+	requireAgreement({ complete: role === 'owner', as_of, active, retry_at, runs, storage, snapshots });
 	return {
 		account, as_of,
 		balance: {
