@@ -17,9 +17,12 @@ const zero = '0.000000000000';
 function computers(rows: Receipts, fee: string, storage = false) {
 	const { account, request: id } = rows[0];
 	const row = { id, fee, receipts: rows };
+	const job = { size: 'default', state: 'removed', start: 0, stop: 1, expires: 1 };
+	// The snapshot was made from the job before it.
+	const source = { ...job, id: start[0].request, fee: '0.150000000000', receipts: paid.start };
 	return computerView(JSON.stringify({
 		...fixtureView(), account,
-		runs: storage ? [] : [{ ...row, size: 'default', state: 'removed', start: 0, stop: 1, expires: 1 }],
+		runs: [storage ? source : { ...row, ...job }],
 		storage: storage ? [{ ...row, snapshot: id }] : []
 	}), account);
 }

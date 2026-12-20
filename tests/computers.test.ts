@@ -121,6 +121,15 @@ const histories = (receipts: any[], request: string, size: string, at: number | 
 	return { ...r, account: core, request, event, sequence: typeof at === 'number' ? at + i : at[i], item: { ...r.item, size } };
 });
 const { as_of: now } = fixtureView();
+// The fixture's kept machine ran to its limit. A customer stopped this one two minutes earlier.
+const stoppedEarly = (view: any) => ({ ...view, runs: view.runs.map((r: any) => r.id === kept ? { ...r, expires: r.expires + 120 } : r) });
+// Core never charges a start fee for a resumed machine.
+const resumed = (changes: object = {}, size = 'default', at?: number | number[]) => {
+	const { receipts, ...job } = paidJob('two', { fee: '0.000000000000', ...changes }, size, at) as any;
+	const [{ held, ...open }, { computer_fee, charged, ...settled }] = receipts;
+	const wallet = settled.lines[0].amount;
+	return { ...job, receipts: [{ ...open, held }, { ...settled, charged: { monthly: '0.000000000000', wallet, total: wallet } }] };
+};
 const paidJob = (id: string, changes: object = {}, size = 'default', at?: number | number[]) => ({
 	id, size, state: 'kept', start: now - 1, stop: now, expires: now - 1 + 3600, fee: '0.150000000000', receipts: histories(startReceipts, id, size, at), ...changes
 });
@@ -159,14 +168,25 @@ const lost = (at: number[]) => paidJob('three', {
 	start: now - 5, stop: now - 4,
 	receipts: histories([startReceipts[0], { ...startReceipts[0], status: 'pending', reason: 'usage_unknown', disputed: startReceipts[0].held, held: undefined, event: 'vm-pending:b' }, startReceipts[1]], 'three', 'default', at)
 });
-const extended = { snapshots: [until(now - 2000 + 2 * DAY)], storage: [day('saved', 'saved'), day('two', 'saved')] };
-// Three paid days need more than one real day, so the first two came before the kept machine.
-const renewed = {
-	...fixtureView(), runs: fixtureView().runs.filter(r => r.id === kept),
-	snapshots: [until(now - 90000 + 3 * DAY)], storage: [day('saved', 'saved', 'default', 1), day('two', 'saved', 'default', 3), day('three', 'saved', 'default', 11)]
+// The fixture with room between its ledger sequences.
+const spaced = { ...fixtureView(), runs: fixtureView().runs.map(r => ({ ...r, receipts: r.receipts.map(x => ({ ...x, sequence: x.sequence * 10 })) })) };
+// Core refused this job or hasn't found its start. The reply shows only when its hour would end.
+const hiding = (began: number, { refused = false, at = [9, 10], ...changes }: any = {}) => {
+	const view: any = refused ? refusedResume : fixtureView('two', true);
+	const [run, ...rest] = view.runs;
+	return {
+		...view, ...changes,
+		runs: [{ ...run, start: null, expires: began + 3600, receipts: run.receipts.map((r: any, i: number) => ({ ...r, sequence: at[i] })) }, ...changes.runs ?? rest]
+	};
 };
+const extended = { snapshots: [until(now - 2000 + 2 * DAY)], storage: [day('saved', 'saved'), day('two', 'saved')] };
 // A job of one second. A purchase between its two receipts can only have been made in that second.
 const second = (id: string, start: number, at: number | number[]) => paidJob(id, { state: 'removed', start, stop: start + 1, expires: start + 1 }, 'default', at);
+// Three paid days need more than one real day, so the first two came before the kept machine.
+const renewed = {
+	...fixtureView(), runs: [...fixtureView().runs.filter(r => r.id === kept), second('four', now - 90001, 1)],
+	snapshots: [until(now - 90000 + 3 * DAY)], storage: [day('saved', 'saved', 'default', 3), day('two', 'saved', 'default', 5), day('three', 'saved', 'default', 11)]
+};
 const buying = second('four', now, [9, 13]);
 const later = (at: number, storage: object[], expires?: number) => ({
 	...fixtureView(), as_of: at + 1, runs: [buying, second('five', at, [14, 17])], storage, snapshots: expires === undefined ? [] : [until(expires)]
@@ -188,11 +208,11 @@ for (const [name, input, view] of [
 	['a replay after the job was removed', begin('create'), world({ runs: [paidJob('two', { state: 'removed' })] })],
 	['a fork', begin('fork'), world({ runs: [paidJob('two')] })],
 	['a fork replayed after its source was removed', begin('fork'), gone(world({ runs: [paidJob('two')] }))],
-	['a resumed machine', begin('resume'), gone(world({ runs: [paidJob('two')] }))],
+	['a resumed machine', begin('resume'), gone(world({ runs: [resumed()] }))],
 	['a resume the supplier refused, source kept', begin('resume', { max_fee: '0.000000000000' }), refusedResume],
 	['a start from a snapshot', begin('resume', { source: 'saved' }), world({ runs: [paidJob('two')], snapshots: [held], storage: [day('saved', 'saved')] })],
 	['a start from a paid snapshot that has since expired', begin('resume', { source: 'saved' }), world({ runs: [paidJob('two')], storage: [day('saved', 'saved')] })],
-	['a stop replayed after removal', { request: 'two', action: { op: 'stop', source: kept } }, gone(world({}))],
+	['a stop replayed after removal', { request: 'two', action: { op: 'stop', source: kept } }, stoppedEarly(gone(world({})))],
 	['a paid snapshot at exactly the authorized fee', buy(), world(bought)],
 	['an included snapshot under a higher authorized fee', buy(), world({ snapshots: [snapshot] })],
 	['a renewal at exactly the authorized fee', extend(), world(extended)],
@@ -216,11 +236,11 @@ for (const [name, input, view] of [
 	['a paid snapshot bought in the last second before its source was removed', buy({ source: 'four' }), savedAt(now + DAY)],
 	['a renewal that keeps the snapshot for two full days', extend(), world({ ...extended, snapshots: [until(now + 2 * DAY)] })],
 	['a job started the second another stopped', begin('create'), world({ runs: [paidJob('two'), paidJob('three', { start: now - 2, stop: now - 1 }, 'default', 13)] })],
-	['a job started the second another was about to stop', begin('create'), world({ runs: [paidJob('two'), paidJob('three', { start: now - 2, stop: now - 1 }, 'default', [13, 17])] })],
+	['a job started the second another was about to stop', begin('create'), world({ runs: [paidJob('two', {}, 'default', [15, 17]), paidJob('three', { start: now - 2, stop: now - 1 }, 'default', [13, 16])] })],
 	['a job opened after a lost stop was found', begin('create'), world({ runs: [paidJob('two'), lost([11, 12, 13])] })],
 	['a job that ran for a full week', { request: 'two', action: { op: 'stop', source: 'machine80' } }, { ...fixtureView(), runs: fixtureView().runs.map(r => r.id === 'machine80' ? { ...r, expires: now - 299000 + 604800 } : r) }],
 	['a stop still unconfirmed after the time limit', { request: 'two', action: { op: 'stop', source: 'one' } }, { ...fixtureView('one', true), as_of: now + 90000, runs: gone(fixtureView('one', true) as any).runs }],
-	['a stop in the last second before removal', { request: 'two', action: { op: 'stop', source: kept } }, { ...fixtureView(), as_of: now - 2800 + 86399 }],
+	['a stop in the last second before removal', { request: 'two', action: { op: 'stop', source: kept } }, stoppedEarly({ ...fixtureView(), as_of: now - 2800 + 86399 })],
 	['a computer beside a retry time a full day away', create, { ...fixtureView('one'), retry_at: now + 86400 }]
 ] as [string, Command, object][]) {
 	test(`${name} is confirmed`, async () => {
@@ -240,9 +260,9 @@ for (const [name, input, view] of [
 	['a fork of another size', begin('fork'), world({ runs: [paidJob('two', {}, 'large')] })],
 	['a fork above the authorized fee', begin('fork', { max_fee: '0.149999999999' }), world({ runs: [paidJob('two')] })],
 	['a fork without its source', begin('fork', { source: 'missing' }), world({ runs: [paidJob('two')] })],
-	['a resume that left its source kept', begin('resume'), world({ runs: [paidJob('two')] })],
-	['a resume of another size', begin('resume'), gone(world({ runs: [paidJob('two', {}, 'large')] }))],
-	['a resume above the authorized fee', begin('resume', { max_fee: '0.149999999999' }), gone(world({ runs: [paidJob('two')] }))],
+	['a resume that left its source kept', begin('resume'), world({ runs: [resumed()] })],
+	['a resume of another size', begin('resume'), gone(world({ runs: [resumed({}, 'large')] }))],
+	['a resume that was charged a start fee', begin('resume'), gone(world({ runs: [paidJob('two')] }))],
 	['a start from a snapshot of another size', begin('resume', { source: 'saved' }), world({ runs: [paidJob('two')], snapshots: [{ ...held, size: 'large' }], storage: [day('saved', 'saved', 'large')] })],
 	['a start from a snapshot the view never shows', begin('resume', { source: 'saved' }), world({ runs: [paidJob('two')] })],
 	['a stop answered with a refused job', { request: 'three', action: { op: 'stop', source: 'two' } }, refusedResume],
@@ -264,11 +284,11 @@ for (const [name, input, view] of [
 	['a snapshot of a job whose start is unknown', { ...save, action: { ...save.action, source: 'one' } }, { ...one({ start: null }, true), snapshots: [snapshot] }],
 	['a paid snapshot bought before its source job', buy(), world({ ...bought, storage: [day('snap', 'snap', 'default', 3)] })],
 	['a paid snapshot bought while its source awaited a stop', buy({ source: 'one' }), { ...fixtureView('one', true), ...bought }],
-	['a fork of a job that began later', begin('fork', { source: 'three' }), world({ runs: [paidJob('two'), paidJob('three')] })],
+	['a fork of a job opened later in the same second', begin('fork', { source: 'three' }), world({ runs: [paidJob('two', {}, 'default', [15, 19]), paidJob('three')] })],
 	['a fork from before its source started', begin('fork', { source: 'three' }), { ...fixtureView('two', true), runs: [unfound, paidJob('three', { start: now - 4, stop: now - 3 }, 'default', 3)] }],
 	['a fork of a job that expired first', begin('fork', { source: 'three' }), { ...fixtureView(), runs: [paidJob('two'), paidJob('three', { start: now - 86402, stop: now - 86401, expires: now, state: 'removed' }, 'default', 13)] }],
 	['a fork of a refused job', { ...begin('fork', { source: 'two' }), request: 'three' }, { ...refusedResume, runs: [paidJob('three'), ...refusedResume.runs] }],
-	['a resume recorded before its source settled', begin('resume', { source: 'three' }), world({ runs: [paidJob('two', {}, 'default', [14, 16]), paidJob('three', { state: 'removed', start: now - 2, stop: now - 1, expires: now }, 'default', [13, 15])] })],
+	['a resume recorded before its source settled', begin('resume', { source: 'three' }), world({ runs: [resumed({}, 'default', [14, 16]), paidJob('three', { state: 'removed', start: now - 2, stop: now - 1, expires: now }, 'default', [13, 15])] })],
 	['a resume that began before its source stopped', begin('resume', { source: 'three' }), { ...fixtureView('two', true), runs: [unfound, paidJob('three', { state: 'removed', start: now - 4, stop: now - 3 }, 'default', 3)] }],
 	['a start from a snapshot bought later', begin('resume', { source: 'saved' }), world({ runs: [paidJob('two')], storage: [day('saved', 'saved', 'default', 17)] })],
 	['a start from a snapshot known only by a renewal', begin('resume', { source: 'saved' }), world({ runs: [paidJob('two')], storage: [day('three', 'saved')] })],
@@ -313,7 +333,7 @@ for (const [name, input, view] of [
 	['a refused job can only have been requested later', { ...save, request: 'snap' }, { ...refusedResume, snapshots: [snapshot], runs: refusedResume.runs.map((r: any) => r.id === 'two' ? { ...r, expires: now + 604801 } : r) }],
 	['a job had no time to run', stop, one({ expires: now }, true)],
 	['a job may run for more than a week', create, one({ start: now - 1, expires: now + 604800 })],
-	['a stopped machine was kept for a full day', { request: 'two', action: { op: 'stop', source: kept } }, { ...fixtureView(), as_of: now - 2800 + 86400 }],
+	['a stopped machine was kept for a full day', { request: 'two', action: { op: 'stop', source: kept } }, stoppedEarly({ ...fixtureView(), as_of: now - 2800 + 86400 })],
 	['a job opened before a lost stop was found', begin('create'), world({ runs: [paidJob('two'), lost([11, 12, 17])] })],
 	['two paid days share their ledger sequences', begin('create'), { ...started, storage: [day('saved', 'saved'), day('other', 'other', 'default', 11)] }],
 	['a later job started earlier', begin('create'), world({ runs: [paidJob('two'), paidJob('three', { start: now - 3, stop: now - 2 })] })],
@@ -336,6 +356,19 @@ for (const [name, input, view] of [
 	['a snapshot was renewed the second it expired', extend(), later(now + DAY, extended.storage, now + 2 * DAY)],
 	['a deleted snapshot was renewed the second it expired', extend(), later(now + DAY, extended.storage)],
 	['a renewal has no first paid day', extend(), world({ storage: [day('two', 'saved')] })],
+	['a job stopped early, but a later stop was recorded first', begin('create'), world({ runs: [paidJob('two', {}, 'default', [15, 16]), paidJob('three', { start: now - 2, stop: now - 1 }, 'default', [13, 17])] })],
+	['a job stopped early, but another job\'s later end was recorded before its lost stop', begin('create'), {
+		...spaced, runs: [paidJob('two', {}, 'default', 90), { ...lost([72, 85, 86]), start: now - 2900, stop: now - 2899 }, ...spaced.runs]
+	}],
+	['a job was stopped while one past its time limit still ran', begin('create'), world({ runs: [paidJob('two', { start: now - 2, stop: now - 1 }, 'default', [13, 16]), second('three', now - 2, [11, 17])] })],
+	['a lost stop was answered before another job that had ended by its notice', begin('create'), {
+		...fixtureView(), as_of: now + 2, runs: [second('four', now, [11, 14]), second('five', now, [12, 19]), { ...lost([13, 15, 16]), start: now, stop: now + 1, expires: now + 1 }, paidJob('two', { start: now + 1, stop: now + 2 }, 'default', [20, 21]), ...fixtureView().runs]
+	}],
+	['another record came between a hidden start and the notice of it', save, { ...one({ start: null, receipts: fixtureView('one', true).runs[0].receipts.map((r, i) => ({ ...r, sequence: [9, 13][i] })) }, true), snapshots: [snapshot, { ...until(now + DAY), name: 'other' }], storage: [day('saved', 'saved')] }],
+	['a paid snapshot came before every job', begin('create'), { ...started, storage: [day('saved', 'saved', 'default', 3)] }],
+	['a paid snapshot of a size that no job had', begin('create'), { ...started, storage: [day('saved', 'saved', 'large')] }],
+	['a paid snapshot was made from a machine already removed', save, { ...savedAt(now + DAY + 1), snapshots: [{ ...until(now + 2 * DAY + 1), id: 'two', name: 'other' }, snapshot], storage: [day('two', 'two')] }],
+	['an included snapshot of a size that no job had', begin('create'), { ...started, snapshots: [{ ...snapshot, size: 'large' }] }],
 	['a start could be retried already', create, { ...fixtureView('one'), retry_at: now }],
 	['a start has to wait for more than a day', create, { ...fixtureView('one'), retry_at: now + 86401 }]
 ] as [string, Command, object][]) {
@@ -343,6 +376,145 @@ for (const [name, input, view] of [
 		for (const reply of [view, reordered(view)]) {
 			assert.equal(await act(input, reply), 'unknown');
 			assert.equal(await act(undefined, reply), 'unknown');
+		}
+	});
+}
+
+// Each of these replies is a valid read. The command adds what the reply leaves out, such as how long a
+// job may run, and with it only the first reply of each pair has a history in Core.
+const without = { max_fee: '0.000000000000' };
+const bare = fixtureView().runs;
+const after = { refused: true, at: [11, 12] };
+const bySnapshot = begin('resume', { source: 'saved' });
+const boughtAt = (at: number) => ({ at: [13, 14], snapshots: [until(at + DAY)], storage: [day('saved', 'saved')] });
+const inPaidTime = (began: number, refused: boolean) => hiding(began, {
+	refused, at: [15, 16], as_of: now + DAY + 5, runs: [buying], storage: [day('saved', 'saved')]
+});
+const ranFor = (seconds: number, cost: string) => paidJob('five', {
+	state: 'removed', start: now - 2000, stop: now - 2000 + seconds, expires: now - 2000 + seconds, fee: '0.000000000000',
+	receipts: histories([startReceipts[0], {
+		...startReceipts[1], computer_fee: undefined, lines: [{ ...startReceipts[1].lines[0], quantity: seconds, amount: cost }],
+		charged: { monthly: '0.000000000000', wallet: cost, total: cost }
+	}], 'five', 'default', [9, 16])
+}, 'default', 0);
+// This job ran for 25 hours. The lost stop of another one was found after it ended.
+const longest = ranFor(90000, '2.500000000000');
+const foundLate = (stop: number) => ({
+	...fixtureView(), as_of: now + 2 * DAY, runs: [longest, { ...lost([11, 12, 17]), state: 'removed', start: stop - 1, stop }]
+});
+const stopLost = (expires: number) => {
+	const { receipts } = lost([86, 99, 100]);
+	return {
+		...spaced, active: 1, blocked: true,
+		runs: [{ ...paidJob('three', { start: now - 10, stop: null, expires, state: 'pending' }), receipts: receipts.slice(0, 2) }, second('four', now - 6, [87, 95]), ...spaced.runs]
+	};
+};
+// Core couldn't find this job at first and later learned that it had never started.
+const missing = (began: number) => {
+	const [run, ...rest] = refusedResume.runs, [open, released] = run.receipts;
+	const pending = { ...fixtureView('two', true).runs[0].receipts[1], sequence: 10 };
+	return { ...refusedResume, runs: [{ ...run, expires: began + 3600, receipts: [open, pending, { ...released, sequence: 11 }] }, ...rest] };
+};
+const madeBefore = (at: number) => ({ ...missing(now - 5), runs: [missing(now - 5).runs[0], second('four', now - 10, [1, 2])], storage: [day('saved', 'saved', 'default', at)] });
+const twoKept = (at: number) => ({ ...savedAt(at), runs: [...savedAt(at).runs, second('five', now + 10, [3, 4])] });
+const run = (source: string, op: string) => ({ request: 'two', action: { op, source } }) as Command;
+for (const [name, input, possible, impossible] of [
+	['a hidden start no earlier than the settlement before it', begin('create'), hiding(now - 2800), hiding(now - 2801)],
+	['a refused start no earlier than the settlement before it', begin('create'), hiding(now - 2800, { refused: true }), hiding(now - 2801, { refused: true })],
+	['a hidden fork no earlier than another job\'s settlement', begin('fork', { source: 'machine80' }), hiding(now - 2800), hiding(now - 2801)],
+	['a refused fork no earlier than another job\'s settlement', begin('fork', { source: 'machine80' }), hiding(now - 2800, { refused: true }), hiding(now - 2801, { refused: true })],
+	['a hidden resume no earlier than another job\'s settlement', begin('resume', { source: 'machine80', ...without }), hiding(now - 2800), hiding(now - 2801)],
+	['a refused resume no earlier than another job\'s settlement', begin('resume', { source: 'machine80', ...without }), hiding(now - 2800, { refused: true }), hiding(now - 2801, { refused: true })],
+	['a hidden start from a snapshot no earlier than its purchase', bySnapshot, hiding(now - 1000, boughtAt(now - 1000)), hiding(now - 1001, boughtAt(now - 1000))],
+	['a refused start from a snapshot no earlier than its purchase', bySnapshot, hiding(now - 1000, { refused: true, ...boughtAt(now - 1000) }), hiding(now - 1001, { refused: true, ...boughtAt(now - 1000) })],
+	['a hidden start from a snapshot in its paid time', bySnapshot, inPaidTime(now + DAY - 1, false), inPaidTime(now + DAY, false)],
+	['a refused start from a snapshot in its paid time', bySnapshot, inPaidTime(now + DAY - 1, true), inPaidTime(now + DAY, true)],
+	['a refused start no later than the job after it', begin('create'), hiding(now - 1, { refused: true, runs: [paidJob('three', {}, 'default', 13), ...bare] }), hiding(now, { refused: true, runs: [paidJob('three', {}, 'default', 13), ...bare] })],
+	['a refused start no later than the paid day after it', begin('create'), hiding(now - 2000, { refused: true, snapshots: [held], storage: [day('saved', 'saved')] }), hiding(now - 1999, { refused: true, snapshots: [held], storage: [day('saved', 'saved')] })],
+	['a hidden start no later than the stop after it', begin('create'), hiding(now, { at: [90, 91], runs: [paidJob('three', {}, 'default', [85, 95]), ...spaced.runs] }), hiding(now + 1, { at: [90, 91], runs: [paidJob('three', {}, 'default', [85, 95]), ...spaced.runs] })],
+	['a refused start before the end of a job that still ran', begin('create'), hiding(now - 2, { ...after, runs: [second('three', now - 2, [9, 13]), ...bare] }), hiding(now - 1, { ...after, runs: [second('three', now - 2, [9, 13]), ...bare] })],
+	['a hidden start no later than the view', begin('create'), hiding(now + 11), hiding(now + 12)],
+	['a refused fork less than a day after its source stopped', begin('fork'), hiding(now - 2800 + DAY - 1, { refused: true, as_of: now + DAY, runs: removedAll }), hiding(now - 2800 + DAY, { refused: true, as_of: now + DAY, runs: removedAll })],
+	['a hidden resume less than a day after its source stopped', begin('resume', without), hiding(now - 2800 + DAY - 1, { as_of: now + DAY, runs: removedAll }), hiding(now - 2800 + DAY, { as_of: now + DAY, runs: removedAll })],
+	['a start from a snapshot bought before it', bySnapshot, world({ runs: [paidJob('two')], storage: [day('saved', 'saved')] }), world({ runs: [paidJob('two')], storage: [day('saved', 'saved', 'default', 17)] })],
+	['a snapshot of a machine that was still kept, with another one beside it', buy({ source: 'four' }), twoKept(now + DAY), twoKept(now + DAY + 1)],
+	['a start from an included snapshot needs an earlier job', begin('resume', { source: 'snap' }), world({ runs: [paidJob('two')], snapshots: [snapshot] }), { ...fixtureView(), runs: [paidJob('two', {}, 'default', 1), paidJob('three', { start: now, expires: now + 60, stop: null, state: 'running' })].map(r => r.id === 'three' ? { ...r, receipts: r.receipts.slice(0, 1) } : r), active: 1, snapshots: [snapshot] }],
+	['a resumed machine has no start fee', begin('resume'), gone(world({ runs: [resumed()] })), gone(world({ runs: [paidJob('two')] }))],
+	['a resume keeps its source only if it was refused at once', begin('resume', without), refusedResume, missing(now - 5)],
+	['a snapshot made before a resume took over its only source', begin('resume', { source: 'four', ...without }), madeBefore(3), madeBefore(13)],
+	['a start first reported missing is refused at least a second later', begin('create'), missing(now - 1), missing(now)],
+	['a stop before the time limit', run(kept, 'stop'), { ...fixtureView(), runs: bare.map(r => r.id === kept ? { ...r, expires: r.expires + 1 } : r) }, fixtureView()],
+	['a lost stop before the time limit', run('three', 'stop'), stopLost(now - 4), stopLost(now - 5)],
+	['a removal less than a day after the stop', run('three', 'remove'), foundLate(now - 2000 + 90000 - DAY + 1), foundLate(now - 2000 + 90000 - DAY)],
+	['a stop whose ID no record has', run(kept, 'stop'), stoppedEarly(fixtureView()), stoppedEarly(world({ runs: [paidJob('two')] }))],
+	['a removal whose ID no record has', run(kept, 'remove'), gone(world({})), gone(world({ storage: [day('two', 'two')] }))],
+	['a deletion whose ID no record has', run('saved', 'delete_snapshot'), fixtureView(), world({ snapshots: [{ ...snapshot, id: 'two' }] })],
+	['a deletion of something that can be a snapshot', run('saved', 'delete_snapshot'), world({ storage: [day('saved', 'saved')] }), world({ runs: [paidJob('saved')] })],
+	['a deletion of a snapshot, not of its renewal', run('three', 'delete_snapshot'), world({ storage: [day('three', 'three')] }), world({ storage: [day('saved', 'saved'), day('three', 'saved', 'default', 13)] })]
+] as [string, Command, object, object][]) {
+	test(`${name}: the command is confirmed only then`, async () => {
+		for (const role of ['owner', 'member'] as const) for (const order of [(v: object) => v, reordered]) {
+			assert.equal(await act(undefined, order(possible), role), 'ready');
+			assert.equal(await act(undefined, order(impossible), role), 'ready', 'the reply alone is a valid read');
+			assert.equal(await act(input, order(possible), role), 'ready');
+			// A member may not see the renewal or the job that explains it.
+			if (role === 'owner' || !/in its paid time|needs an earlier job|took over its only source/.test(name)) assert.equal(await act(input, order(impossible), role), 'unknown');
+		}
+	});
+}
+
+test('a member may have started from a snapshot that an owner renewed unseen', async () => {
+	for (const refused of [true, false]) for (const order of [(v: object) => v, reordered]) {
+		assert.equal(await act(bySnapshot, order(inPaidTime(now + DAY, refused)), 'member'), 'ready');
+		// Nobody can have started from it before it was bought.
+		assert.equal(await act(bySnapshot, order(hiding(now - 1001, { refused, ...boughtAt(now - 1000) })), 'member'), 'unknown');
+	}
+});
+
+// Core renews nothing while a job awaits reconciliation, so a job that a member sees can rule out the unseen
+// renewals that a paid time would need.
+const firstDay = [day('saved', 'saved', 'default', 1)];
+const renewedBy = (last: number) => ({ snapshots: [until(last + 2 * DAY)], storage: firstDay });
+for (const input of [begin('create'), begin('fork', { source: 'machine80' }), bySnapshot] as Command[]) {
+	test(`a hidden ${input.action.op} after the last unseen renewal: a member's command is confirmed only then`, async () => {
+		for (const order of [(v: object) => v, reordered]) {
+			const reply = (last: number) => order(hiding(now - 1000, { at: [90, 91], runs: spaced.runs, ...renewedBy(last) }));
+			assert.equal(await act(input, reply(now - 1000), 'member'), 'ready');
+			assert.equal(await act(undefined, reply(now - 999), 'member'), 'ready', 'the reply alone is a valid read');
+			assert.equal(await act(input, reply(now - 999), 'member'), 'unknown');
+		}
+	});
+}
+const waiting = (id: string, start: number, expires: number, at: number[]) => ({
+	...paidJob(id, { start, stop: null, expires, state: 'pending' }), receipts: histories(lost([1, 2, 3]).receipts.slice(0, 2), id, 'default', at)
+});
+const unanswered = (last: number, ...others: object[]) => ({
+	...spaced, active: 2, blocked: true, ...renewedBy(last), runs: [waiting('three', now - 2000, now - 999, [90, 92]), ...others, ...spaced.runs]
+});
+const limitedLater = waiting('two', now - 2000, now - 1, [91, 93]);
+// The lost job ended a second after it started. Core learned of it only after the long one had ended.
+const unsettled = (start: number, long: object, changes: object) => ({
+	...fixtureView(), as_of: now + 3 * DAY, storage: firstDay, ...changes,
+	runs: [long, { ...lost([11, 12, 17]), state: 'removed', start, stop: start + 1, expires: start + 1 }]
+});
+const thenWaiting = (view: any) => ({ ...view, active: 1, blocked: true, runs: [waiting('two', view.as_of - 9, view.as_of - 5, [20, 21]), ...view.runs] });
+const twoDays = ranFor(180000, '5.000000000000');
+for (const [name, input, possible, impossible] of [
+	['a job that still awaits its stop', undefined, unanswered(now - 1000), unanswered(now - 999)],
+	['two jobs that still await their stops', undefined, unanswered(now - 1000, limitedLater), unanswered(now - 999, limitedLater)],
+	['a job that awaited its stop for a whole paid day, if the snapshot came first', undefined,
+		unsettled(now, longest, { snapshots: [until(now + 1600 + 3 * DAY)], storage: [day('saved', 'saved', 'default', 19)] }), unsettled(now, longest, { snapshots: [until(now + 1600 + 3 * DAY)] })],
+	['a job that awaited its stop for a whole paid day, with another one waiting now', undefined,
+		thenWaiting(unsettled(now, longest, { snapshots: [until(now + 1601 + 3 * DAY)] })), thenWaiting(unsettled(now, longest, { snapshots: [until(now + 1600 + 3 * DAY)] }))],
+	['a job that awaited its stop for a whole paid day', undefined,
+		unsettled(now, longest, { snapshots: [until(now + 1601 + 3 * DAY)] }), unsettled(now, longest, { snapshots: [until(now + 1600 + 3 * DAY)] })],
+	['a job that awaited its stop for two days, with the snapshot since deleted', extend(),
+		unsettled(now + 5201, twoDays, { storage: [...firstDay, day('two', 'saved', 'default', 19)] }), unsettled(now + 5200, twoDays, { storage: [...firstDay, day('two', 'saved', 'default', 19)] })]
+] as [string, Command | undefined, object, object][]) {
+	test(`no unseen renewal during ${name}`, async () => {
+		for (const order of [(v: object) => v, reordered]) {
+			assert.equal(await act(input, order(possible), 'member'), 'ready');
+			for (const command of [input, undefined]) assert.equal(await act(command, order(impossible), 'member'), 'unknown');
 		}
 	});
 }
