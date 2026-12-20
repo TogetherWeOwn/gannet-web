@@ -30,7 +30,7 @@ Web withholds the whole reply, for commands and status reads, when its records c
 
 These checks use ledger sequences and times, never the order of the rows. They cover deleted snapshots and jobs the command didn't name. If every paid day is visible, the expiry and the number of days give a listed snapshot's purchase time. For a deleted one, the records around its paid days must leave room for them.
 
-An owner sees every paid day, so a missing one is a contradiction. A member doesn't see days that an owner bought. For a member, Web withholds the reply only if no unseen days could explain it. Core gives the hold and the settlement of a paid day two ledger sequences in a row. So each unseen day needs two unused sequences in a row, at a time when Core could have sold it, and no two days can share them. Core sells nothing while a job is pending, so a member's own job can rule unseen days out. After the last receipt a member sees, there is room for any number of days.
+An owner sees every paid day, so a missing one is a contradiction. A member doesn't see days that an owner bought. For a member, Web shows the reply only once it has found a whole history that explains it, with a time for every receipt and a place for every unseen day. Core gives the hold and the settlement of a paid day two ledger sequences in a row. So each unseen day needs two unused sequences in a row, at a time when Core could have sold it, and no two days can share them. Core sells nothing while a job is pending, so a member's own job can rule unseen days out. After the last receipt a member sees, there is room for any number of days. The search does a limited amount of work. If that ends without a history, Web withholds the reply, because an unfinished search proves nothing. Only a very large and crowded ledger can come near that limit.
 
 The checks assume that Core's clock never goes backwards.
 
@@ -56,7 +56,6 @@ The reply leaves some facts out, so Web can't prove
 - why a job was marked pending, or whether the supplier could have lost that reply. Web applies the rules of Core's account writer, not the fault switches of its supplier simulation
 - which unseen days a member's snapshots had, only that some could have fitted
 - that the ledger has room for an unseen job that a member's snapshot was bought from
-- that unseen days fit a member's view, if Web has tried 5,000 ways without finding one that does or ruling them all out. Web has then checked the jobs on their own. It has also checked each snapshot alone with the jobs, up to the same number of ways
 - that two renewals a member sees of a deleted snapshot fell in different paid days, when unseen days hide where those days began
 - the exact start fee of an unsettled job, because its hold is one total
 - that a job with a hidden start got the requested time limit, if a limit that differs gives a start that also fits the ledger
