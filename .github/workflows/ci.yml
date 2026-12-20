@@ -3,7 +3,7 @@ name: CI
 on:
   pull_request:
     branches: [main]
-    types: [opened, synchronize, reopened, edited]
+    types: [opened, synchronize, reopened]
   push:
     branches: [main]
 
@@ -11,10 +11,7 @@ permissions:
   contents: read
 
 jobs:
-  web-validation:
-    # Metadata edits must never publish a skipped success under the required name.
-    name: ${{ (github.event.action != 'edited' || github.event.changes.base != null) && 'gannet-web-ci' || 'metadata-only' }}
-    if: github.event.action != 'edited' || github.event.changes.base != null
+  gannet-web-ci:
     runs-on: ubuntu-latest
     timeout-minutes: 20
     env:
