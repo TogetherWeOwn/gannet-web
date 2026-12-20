@@ -19,7 +19,7 @@ function computers(rows: Receipts, fee: string, storage = false) {
 	const row = { id, fee, receipts: rows };
 	return computerView(JSON.stringify({
 		...fixtureView(), account,
-		runs: storage ? [] : [{ ...row, size: 'default', state: 'kept', start: 0, stop: 1, expires: 1 }],
+		runs: storage ? [] : [{ ...row, size: 'default', state: 'removed', start: 0, stop: 1, expires: 1 }],
 		storage: storage ? [{ ...row, snapshot: 'extra' }] : []
 	}), account);
 }

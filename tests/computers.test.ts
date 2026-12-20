@@ -83,6 +83,8 @@ const save = { request: 'snap', action: { op: 'snapshot', source: kept, name: 'b
 const discard = { request: 'two', action: { op: 'delete_snapshot', source: 'snap' } } as const;
 const removed = (view: ReturnType<typeof fixtureView>) => ({ ...view, runs: view.runs.map(r => r.id === kept ? { ...r, state: 'removed' } : r) });
 
+const reordered = (view: any) => ({ ...view, runs: view.runs.toReversed(), storage: view.storage.toReversed(), snapshots: view.snapshots.toReversed() });
+
 async function act(input: Parameters<typeof computers>[2], view: object) {
 	let sent = 0;
 	const service = { fetch: async () => {
@@ -113,16 +115,16 @@ for (const [name, input, done, stale] of [
 const { start: startReceipts, snapshot_day: dayReceipts } = JSON.parse(readFileSync(new URL('./support/paid-computers.json', import.meta.url), 'utf8'));
 // One account ledger numbers every receipt, so each history gets its own sequences after the fixture's.
 const order: Record<string, number> = { saved: 11, snap: 13, two: 15, three: 17 };
-const histories = (receipts: any[], request: string, size: string, at = order[request]) => receipts.map((r, i) => {
+const histories = (receipts: any[], request: string, size: string, at: number | number[] = order[request]) => receipts.map((r, i) => {
 	const [kind, digest] = r.event.split(':');
 	const event = digest ? `${kind}:${createHash('sha256').update(request).digest('hex').slice(0, 32)}` : request;
-	return { ...r, account: core, request, event, sequence: at + i, item: { ...r.item, size } };
+	return { ...r, account: core, request, event, sequence: typeof at === 'number' ? at + i : at[i], item: { ...r.item, size } };
 });
 const { as_of: now } = fixtureView();
-const paidJob = (id: string, changes: object = {}, size = 'default', at?: number) => ({
+const paidJob = (id: string, changes: object = {}, size = 'default', at?: number | number[]) => ({
 	id, size, state: 'kept', start: now - 1, stop: now, expires: now - 1 + 3600, fee: '0.150000000000', receipts: histories(startReceipts, id, size, at), ...changes
 });
-const day = (id: string, snapshot: string, size = 'default', at?: number) => ({ id, snapshot, fee: '0.080000000000', receipts: histories(dayReceipts, id, size, at) });
+const day = (id: string, snapshot: string, size = 'default', at?: number | number[]) => ({ id, snapshot, fee: '0.080000000000', receipts: histories(dayReceipts, id, size, at) });
 const world = ({ runs = [] as object[], ...changes }) => ({ ...fixtureView(), ...changes, runs: [...runs, ...fixtureView().runs] });
 const gone = (view: ReturnType<typeof world>) => ({ ...view, runs: view.runs.map((r: any) => r.id === kept ? { ...r, state: 'removed' } : r) });
 const one = (changes: object, pending = false) => {
@@ -146,6 +148,13 @@ const awaitingStop = (() => {
 	const [run, ...rest] = view.runs;
 	return { ...view, runs: [{ ...run, receipts: run.receipts.map((r, i) => ({ ...r, sequence: [9, 12][i] })) }, ...rest] };
 })();
+// Core has not found this job's start. Its limit of an hour says it began five seconds ago.
+const unfound = { ...fixtureView('two', true).runs[0], start: null, expires: now - 5 + 3600 };
+// This job's stop was first lost, then found.
+const lost = (at: number[]) => paidJob('three', {
+	start: now - 5, stop: now - 4,
+	receipts: histories([startReceipts[0], { ...startReceipts[0], status: 'pending', reason: 'usage_unknown', disputed: startReceipts[0].held, held: undefined, event: 'vm-pending:b' }, startReceipts[1]], 'three', 'default', at)
+});
 const extended = { snapshots: [held], storage: [day('saved', 'saved'), day('two', 'saved')] };
 
 for (const [name, input, view] of [
@@ -174,9 +183,22 @@ for (const [name, input, view] of [
 	}],
 	['a start from an included snapshot', begin('resume', { source: 'snap' }), world({ runs: [paidJob('two')], snapshots: [snapshot] })],
 	['a start replayed after its snapshot was renewed and deleted', begin('resume', { source: 'saved' }), world({ runs: [paidJob('two')], storage: [day('three', 'saved'), day('saved', 'saved')] })],
-	['a fork replayed after its source stopped', begin('fork', { source: 'three' }), world({ runs: [paidJob('two'), paidJob('three', { start: now - 5, stop: now - 4, expires: now }, 'default', 13)] })]
+	['a fork replayed after its source stopped', begin('fork', { source: 'three' }), world({ runs: [paidJob('two'), paidJob('three', { start: now - 5, stop: now - 4, expires: now }, 'default', 13)] })],
+	['a renewal beside a later one', extend(), world({ ...extended, storage: [day('three', 'saved', 'default', 13), ...extended.storage] })],
+	['a renewal that keeps the snapshot for two full days', extend(), world({ ...extended, snapshots: [{ ...held, expires: now + 2 * 86400 }] })],
+	['a renewal beside one whose first purchase someone else made', extend(), world({ ...extended, storage: [day('three', 'other', 'default', 9), ...extended.storage] })],
+	['a job started the second another stopped', begin('create'), world({ runs: [paidJob('two'), paidJob('three', { start: now - 2, stop: now - 1 }, 'default', 13)] })],
+	['a job started the second another was about to stop', begin('create'), world({ runs: [paidJob('two'), paidJob('three', { start: now - 2, stop: now - 1 }, 'default', [13, 17])] })],
+	['a job opened after a lost stop was found', begin('create'), world({ runs: [paidJob('two'), lost([11, 12, 13])] })],
+	['a job that ran for a full week', { request: 'two', action: { op: 'stop', source: 'machine80' } }, { ...fixtureView(), runs: fixtureView().runs.map(r => r.id === 'machine80' ? { ...r, expires: now - 299000 + 604800 } : r) }],
+	['a stop still unconfirmed after the time limit', { request: 'two', action: { op: 'stop', source: 'one' } }, { ...fixtureView('one', true), as_of: now + 90000, runs: gone(fixtureView('one', true) as any).runs }],
+	['a stop in the last second before removal', { request: 'two', action: { op: 'stop', source: kept } }, { ...fixtureView(), as_of: now - 2800 + 86399 }],
+	['a computer beside a retry time a full day away', create, { ...fixtureView('one'), retry_at: now + 86400 }]
 ] as [string, Command, object][]) {
-	test(`${name} is confirmed`, async () => assert.equal(await act(input, view), 'ready'));
+	test(`${name} is confirmed`, async () => {
+		assert.equal(await act(input, view), 'ready');
+		assert.equal(await act(input, reordered(view)), 'ready', 'the order of the rows means nothing');
+	});
 }
 
 for (const [name, input, view] of [
@@ -215,11 +237,11 @@ for (const [name, input, view] of [
 	['a paid snapshot bought before its source job', buy(), world({ ...bought, storage: [day('snap', 'snap', 'default', 3)] })],
 	['a paid snapshot bought while its source awaited a stop', buy({ source: 'one' }), { ...fixtureView('one', true), ...bought }],
 	['a fork of a job that began later', begin('fork', { source: 'three' }), world({ runs: [paidJob('two'), paidJob('three')] })],
-	['a fork from before its source started', begin('fork', { source: 'three' }), world({ runs: [paidJob('two'), paidJob('three', { start: now, stop: now + 1, expires: now + 3600 }, 'default', 13)] })],
-	['a fork of a job that expired first', begin('fork', { source: 'three' }), world({ runs: [paidJob('two'), paidJob('three', { start: now - 86402, stop: now - 86401, expires: now, state: 'removed' }, 'default', 13)] })],
+	['a fork from before its source started', begin('fork', { source: 'three' }), { ...fixtureView('two', true), runs: [unfound, paidJob('three', { start: now - 4, stop: now - 3 }, 'default', 3)] }],
+	['a fork of a job that expired first', begin('fork', { source: 'three' }), { ...fixtureView(), runs: [paidJob('two'), paidJob('three', { start: now - 86402, stop: now - 86401, expires: now, state: 'removed' }, 'default', 13)] }],
 	['a fork of a refused job', { ...begin('fork', { source: 'two' }), request: 'three' }, { ...refusedResume, runs: [paidJob('three'), ...refusedResume.runs] }],
-	['a resume recorded before its source settled', begin('resume', { source: 'three' }), world({ runs: [paidJob('two', { receipts: histories(startReceipts, 'two', 'default').map((r, i) => ({ ...r, sequence: [14, 16][i] })) }), paidJob('three', { state: 'removed', start: now - 5, stop: now - 4, expires: now, receipts: histories(startReceipts, 'three', 'default').map((r, i) => ({ ...r, sequence: [13, 15][i] })) })] })],
-	['a resume that began before its source stopped', begin('resume', { source: 'three' }), world({ runs: [paidJob('two'), paidJob('three', { state: 'removed', start: now, stop: now + 1 }, 'default', 13)] })],
+	['a resume recorded before its source settled', begin('resume', { source: 'three' }), world({ runs: [paidJob('two', {}, 'default', [14, 16]), paidJob('three', { state: 'removed', start: now - 2, stop: now - 1, expires: now }, 'default', [13, 15])] })],
+	['a resume that began before its source stopped', begin('resume', { source: 'three' }), { ...fixtureView('two', true), runs: [unfound, paidJob('three', { state: 'removed', start: now - 4, stop: now - 3 }, 'default', 3)] }],
 	['a start from a snapshot bought later', begin('resume', { source: 'saved' }), world({ runs: [paidJob('two')], storage: [day('saved', 'saved', 'default', 17)] })],
 	['a start from a snapshot known only by a renewal', begin('resume', { source: 'saved' }), world({ runs: [paidJob('two')], storage: [day('three', 'saved')] })],
 	['a renewal without the first paid day', extend(), world({ storage: [day('two', 'saved')] })],
@@ -253,11 +275,36 @@ for (const [name, input, view] of [
 	['a listed snapshot has another size than its receipt', begin('create'), { ...started, snapshots: [held], storage: [day('saved', 'saved', 'large')] }],
 	['a paid snapshot is listed after it expired', begin('create'), { ...started, snapshots: [{ ...held, expires: now }], storage: [day('saved', 'saved')] }],
 	['two snapshots share a name', save, world({ snapshots: [snapshot, { ...snapshot, id: 'other' }] })],
-	['a snapshot shares the ID of a job', save, world({ snapshots: [snapshot, { ...snapshot, id: kept, name: 'other' }] })]
+	['a snapshot shares the ID of a job', save, world({ snapshots: [snapshot, { ...snapshot, id: kept, name: 'other' }] })],
+	['the new job starts after the view was taken', create, one({ start: now + 3600, expires: now + 7200 })],
+	['the new job starts one second after the view was taken', create, one({ start: now + 1, expires: now + 3601 })],
+	['another job starts after the view was taken', save, { ...one({ start: now + 1 }), snapshots: [snapshot] }],
+	['a job stops after the view was taken', begin('create'), world({ runs: [paidJob('two', { start: now, stop: now + 1, expires: now + 3600 })] })],
+	['a job whose start is unknown can only have started later', stop, one({ start: null, expires: now + 11 + 604801 }, true)],
+	['a refused job can only have been requested later', { ...save, request: 'snap' }, { ...refusedResume, snapshots: [snapshot], runs: refusedResume.runs.map((r: any) => r.id === 'two' ? { ...r, expires: now + 604801 } : r) }],
+	['a job had no time to run', stop, one({ expires: now }, true)],
+	['a job may run for more than a week', create, one({ start: now - 1, expires: now + 604800 })],
+	['a stopped machine was kept for a full day', { request: 'two', action: { op: 'stop', source: kept } }, { ...fixtureView(), as_of: now - 2800 + 86400 }],
+	['a job opened before a lost stop was found', begin('create'), world({ runs: [paidJob('two'), lost([11, 12, 17])] })],
+	['two paid days share their ledger sequences', begin('create'), { ...started, storage: [day('saved', 'saved'), day('other', 'other', 'default', 11)] }],
+	['a later job started earlier', begin('create'), world({ runs: [paidJob('two'), paidJob('three', { start: now - 3, stop: now - 2 })] })],
+	['a job started before an earlier settlement could be recorded', begin('create'), world({ runs: [paidJob('two'), paidJob('three', { start: now - 2801, stop: now - 2800 }, 'default', 9)] })],
+	['a job opened while one past its time limit still ran', begin('create'), world({ runs: [paidJob('two'), paidJob('three', { start: now - 2, stop: now - 1, expires: now - 1 }, 'default', [13, 17])] })],
+	['a job opened after another stopped but before that was recorded', begin('create'), world({ runs: [paidJob('two'), paidJob('three', { start: now - 3, stop: now - 2 }, 'default', [13, 17])] })],
+	['another renewal came before the first paid day', extend(), world({ ...extended, storage: [day('three', 'saved', 'default', 9), ...extended.storage] })],
+	['the renewal came before the first paid day', extend(), world({ ...extended, storage: [day('two', 'saved', 'default', 9), day('saved', 'saved')] })],
+	['a deleted snapshot was renewed before its first paid day', begin('create'), { ...started, storage: [day('three', 'saved', 'default', 9), day('saved', 'saved')] }],
+	['a renewal was itself renewed', begin('create'), { ...started, storage: [day('saved', 'other'), day('three', 'saved')] }],
+	['a paid day closed after another record opened', begin('create'), { ...started, storage: [day('saved', 'saved', 'default', [13, 17])] }],
+	['a snapshot is paid for more than two days ahead', extend(), world({ ...extended, snapshots: [{ ...held, expires: now + 2 * 86400 + 1 }] })],
+	['a start could be retried already', create, { ...fixtureView('one'), retry_at: now }],
+	['a start has to wait for more than a day', create, { ...fixtureView('one'), retry_at: now + 86401 }]
 ] as [string, Command, object][]) {
 	test(`${name}: the whole reply is withheld`, async () => {
-		assert.equal(await act(input, view), 'unknown');
-		assert.equal(await act(undefined, view), 'unknown');
+		for (const reply of [view, reordered(view)]) {
+			assert.equal(await act(input, reply), 'unknown');
+			assert.equal(await act(undefined, reply), 'unknown');
+		}
 	});
 }
 
@@ -268,8 +315,8 @@ test('fees compare by value, so padding the contract allows is not damage', asyn
 	assert.deepEqual(result.runs.map(r => r.fee), ['000.000000000000', '000.000000000000']);
 	const { start, snapshot_day } = JSON.parse(readFileSync(new URL('./support/paid-computers.json', import.meta.url), 'utf8'));
 	const reply = (startFee: string, dayFee: string) => computerView(JSON.stringify({
-		...view, account: start[0].account,
-		runs: [{ ...view.runs[0], id: start[0].request, start: 0, stop: 1, fee: startFee, receipts: start }],
+		...view, account: start[0].account, as_of: 1,
+		runs: [{ ...view.runs[0], id: start[0].request, start: 0, stop: 1, expires: 3600, fee: startFee, receipts: start }],
 		storage: [{ id: snapshot_day[0].request, snapshot: 'extra', fee: dayFee, receipts: snapshot_day }]
 	}), start[0].account);
 	await reply('0.150000000000', '0.080000000000');
