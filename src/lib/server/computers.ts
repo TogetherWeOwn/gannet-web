@@ -1,6 +1,6 @@
 import { atMost } from '../computer-fee.ts';
 import { seatsFrom as positiveInteger, type Amount, type MachineSize } from '../contract.ts';
-import { amount, computerView, identifier, size } from './computer-view.ts';
+import { amount, computerView, DAY, identifier, opened, size } from './computer-view.ts';
 import type { Access } from './session.ts';
 
 type Binding = {
@@ -83,12 +83,10 @@ async function call(env: Binding, access: Access, input?: Command) {
 
 type View = Awaited<ReturnType<typeof computerView>>;
 
-const DAY = 86400;
-const opened = ({ receipts }: { receipts: { sequence: number }[] }) => receipts[0].sequence;
-
-// Core answers an accepted command or its replay with a view that shows the change. Every term the
-// customer set must agree with it, and so must what the view says about the source. A replay can
-// arrive after the source was removed or expired, so check that it was usable then, not that it is now.
+// Core answers a command, and any replay of it, with the account's current view. It doesn't repeat
+// the reply it gave when it accepted the command. So find the command's result in today's records and
+// check every term the customer set. The source may since have been removed or expired. Check from its
+// history that it was usable then, not that it is now. computerView has checked the records together.
 function confirms({ as_of, runs, snapshots, storage }: View, { request, action }: Command): boolean {
 	const run = runs.find(r => r.id === request);
 	const day = storage.find(d => d.id === request);

@@ -13,10 +13,17 @@ A confirmation means that Core's reply shows the result of the command and that 
 Web withholds the whole reply, for commands and status reads, when its records can't all be true. It checks that
 
 - a job's state, start, stop, time limit and receipts fit together, and its size matches every receipt
-- no two receipts share a ledger sequence, and nothing was opened while a visible job awaited reconciliation
+- a time limit is at most seven days from the start, and a stopped machine is kept for less than a day
+- no two receipts share a ledger sequence
+- one clock that never runs backwards fits every receipt in ledger order, up to the time of the view
+- nothing was opened while a visible job awaited reconciliation, or between a job's end and the receipt that records it
 - visible running and pending jobs don't exceed the active count
 - snapshots have distinct IDs and names, and one size across all their paid days
-- a listed paid snapshot has its first paid day and has not expired, and an included one has no charge.
+- a snapshot's first paid day, where visible, comes before its renewals, and each paid day was charged in one step
+- a listed paid snapshot has its first paid day, has not expired and is paid for at most two days ahead, and an included one has no charge
+- a retry time is after the view and at most a day away.
+
+These checks use ledger sequences and times, never the order of the rows. They cover deleted snapshots and jobs the command didn't name. They assume that Core's clock never goes backwards.
 
 Web then compares the reply with the command.
 
@@ -35,12 +42,14 @@ The reply leaves some facts out, so Web can't prove
 - which action or source created a job, or whether a reply is the first one or a replay
 - when an included snapshot was saved, or that its source was still kept at that moment
 - that a snapshot now gone was still available when it was renewed or a job started from it
+- when a stop, a paid day or a removal was recorded. Receipts carry the Worker's clock, which can differ from the one behind job times
+- that a renewal without a visible first paid day is wrong, because someone else may have bought that day
 - the exact start fee of an unsettled job, because its hold is one total
 - a time limit that is too short while the start is unknown
 - that a renewal moved the expiry date
 - that a deleted snapshot ever existed, unless it was paid, or who stopped a job.
 
-Web doesn't add up job receipts to check the account balance. A replay of a snapshot command after that snapshot is gone stays unconfirmed, because receipts carry no name. So does a start from an included snapshot that is gone. Members see only their own jobs, so Web can't check them against other members' records.
+Web doesn't add up job receipts to check the account balance. It doesn't match a snapshot's expiry to the number and times of its paid days either, because a member can't see a day that an owner bought. A replay of a snapshot command after that snapshot is gone stays unconfirmed, because receipts carry no name. So does a start from an included snapshot that is gone. Members see only their own jobs, so Web can't check them against other members' records.
 
 ## Verification and rollback
 

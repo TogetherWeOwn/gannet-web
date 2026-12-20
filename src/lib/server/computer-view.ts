@@ -57,46 +57,89 @@ function runState(value: unknown): RunState {
 	return value;
 }
 
+export const DAY = 86400;
+const LONGEST_JOB = 7 * DAY;
+
 const distinct = (values: unknown[]) => new Set(values).size === values.length;
 
 type History = { id: string; size: MachineSize; receipts: { sequence: number; status: string }[] };
 type Facts = {
 	as_of: number;
 	active: number;
+	retry_at: number | null;
 	runs: (History & { state: RunState; start: number | null; stop: number | null; expires: number })[];
 	storage: (History & { snapshot: string })[];
 	snapshots: { id: string; name: string; size: MachineSize; expires: number; paid: boolean }[];
 };
 
+export const opened = ({ receipts }: Pick<History, 'receipts'>) => receipts[0].sequence;
+
 // Core's account writer keeps these facts true together, in the part of the account a member can
 // see too. One valid record proves nothing in a view where another contradicts it.
-function requireAgreement({ as_of, active, runs, storage, snapshots }: Facts) {
-	const billed = [...runs, ...storage];
-	requireValid(distinct(billed.flatMap(b => b.receipts.map(r => r.sequence))));
+function requireAgreement(facts: Facts) {
+	const { as_of, active, retry_at, runs, storage, snapshots } = facts;
 	requireValid(runs.filter(r => r.state === 'running' || r.state === 'pending').length <= active);
-	for (const { state, start, stop, expires, receipts } of runs) {
+	requireValid(retry_at === null || (as_of < retry_at && retry_at <= as_of + DAY));
+	for (const { state, start, stop, expires } of runs) {
+		requireValid(start === null || expires <= start + LONGEST_JOB);
 		if (state === 'running') requireValid(start !== null && stop === null && as_of < expires);
 		else if (state === 'pending') requireValid(stop === null);
 		else if (state === 'refused') requireValid(start === null && stop === null);
-		else requireValid(start !== null && stop !== null && stop <= expires);
-		// Nothing new is admitted while a job awaits reconciliation.
-		const i = receipts.findIndex(r => r.status === 'pending');
-		if (i < 0) continue;
-		const until = receipts[i + 1]?.sequence ?? Infinity;
-		requireValid(!billed.some(b => b.receipts[0].sequence > receipts[i].sequence && b.receipts[0].sequence < until));
+		else requireValid(start !== null && stop !== null && stop <= expires && (state === 'removed' || as_of < stop + DAY));
 	}
 
 	requireValid(distinct(snapshots.map(s => s.id)) && distinct(snapshots.map(s => s.name)));
 	const sizes = new Map(snapshots.map(s => [s.id, s.size]));
+	const days = new Map(storage.map(d => [d.id, d]));
 	for (const day of storage) {
 		requireValid((sizes.get(day.snapshot) ?? day.size) === day.size);
 		sizes.set(day.snapshot, day.size);
+		// The first paid day carries the snapshot's own ID. A member can't see one that someone else bought.
+		const first = days.get(day.snapshot);
+		requireValid(!first || (first.snapshot === first.id && opened(first) <= opened(day)));
 	}
 	requireValid(!runs.some(r => sizes.has(r.id)));
 	for (const { id, paid, expires } of snapshots) {
-		// The first paid day carries the snapshot's own ID. An included snapshot has no paid days.
-		if (paid) requireValid(as_of < expires && storage.some(d => d.id === id && d.snapshot === id));
+		// Whoever sees a paid snapshot bought its first day or is an owner. Core renews it only in its last day.
+		if (paid) requireValid(as_of < expires && expires <= as_of + 2 * DAY && days.get(id)?.snapshot === id);
 		else requireValid(!storage.some(d => d.id === id || d.snapshot === id));
+	}
+	requireTimeline(facts);
+}
+
+// One ledger numbers every receipt in the order Core wrote them. So one clock that never runs
+// backwards must fit all of them, whichever row they are in. Give each receipt the earliest time it
+// allows. If that is too late for any receipt, no other choice fits either.
+function requireTimeline({ as_of, runs, storage }: Facts) {
+	const anytime = { opens: false, earliest: 0, latest: as_of, lastOpening: as_of, waiting: 0 };
+	const events = [
+		...storage.flatMap(({ receipts }) => {
+			// Core charges a paid day in one step.
+			requireValid(receipts[1].sequence === receipts[0].sequence + 1);
+			return receipts.map(({ sequence }, i) => ({ ...anytime, sequence, opens: i === 0 }));
+		}),
+		...runs.flatMap(({ start, stop, expires, receipts }) => receipts.map(({ sequence, status }, i) => ({
+			...anytime, sequence,
+			// A job starts as it opens. Without a start, its time limit bounds when it opened.
+			...(i === 0 && { opens: true, earliest: start ?? expires - LONGEST_JOB, latest: start ?? expires - 1 }),
+			// Core ends an overdue job before it opens anything, so nothing opened after this one ended.
+			...(i === 1 && { lastOpening: stop === null || stop === expires ? expires - 1 : stop }),
+			...(status === 'settled' && stop !== null && { earliest: stop }),
+			...(status === 'pending' ? { waiting: 1 } : receipts[i - 1]?.status === 'pending' && { waiting: -1 })
+		})))
+	].sort((a, b) => a.sequence - b.sequence);
+	requireValid(distinct(events.map(e => e.sequence)));
+	let clock = 0, opening = 0, waiting = 0;
+	for (const event of events) {
+		requireValid(opening <= event.lastOpening);
+		if (clock < event.earliest) clock = event.earliest;
+		requireValid(clock <= event.latest && clock <= as_of);
+		if (event.opens) {
+			// Nothing new is admitted while a job awaits reconciliation.
+			requireValid(waiting === 0);
+			opening = clock;
+		}
+		waiting += event.waiting;
 	}
 }
 
@@ -165,7 +208,8 @@ export async function computerView(text: string, account: string, role: 'owner' 
 	}));
 	const as_of = instant(data.as_of);
 	const active = count(data.active);
-	requireAgreement({ as_of, active, runs, storage, snapshots });
+	const retry_at = data.retry_at === null ? null : instant(data.retry_at);
+	requireAgreement({ as_of, active, retry_at, runs, storage, snapshots });
 	return {
 		account, as_of,
 		balance: {
@@ -177,7 +221,7 @@ export async function computerView(text: string, account: string, role: 'owner' 
 		starts: { per_minute: count(starts.per_minute), per_hour: count(starts.per_hour), per_day: count(starts.per_day) },
 		sizes: rows(data.sizes).map(row => ({ size: size(row.size), hourly: amount(row.hourly) })),
 		next_fee: data.next_fee === null ? null : amount(data.next_fee),
-		retry_at: data.retry_at === null ? null : instant(data.retry_at),
+		retry_at,
 		snapshot_fee: amount(data.snapshot_fee), extra_day: amount(data.extra_day),
 		blocked: flag(data.blocked), runs, storage, snapshots
 	};
