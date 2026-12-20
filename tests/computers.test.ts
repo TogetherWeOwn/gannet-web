@@ -387,8 +387,8 @@ const bare = fixtureView().runs;
 const after = { refused: true, at: [11, 12] };
 const bySnapshot = begin('resume', { source: 'saved' });
 const boughtAt = (at: number) => ({ at: [13, 14], snapshots: [until(at + DAY)], storage: [day('saved', 'saved')] });
-const inPaidTime = (began: number, refused: boolean) => hiding(began, {
-	refused, at: [15, 16], as_of: now + DAY + 5, runs: [buying], storage: [day('saved', 'saved')]
+const inPaidTime = (began: number, refused: boolean, at = [16, 17]) => hiding(began, {
+	refused, at, as_of: now + DAY + 5, runs: [buying], storage: [day('saved', 'saved')]
 });
 const ranFor = (seconds: number, cost: string) => paidJob('five', {
 	state: 'removed', start: now - 2000, stop: now - 2000 + seconds, expires: now - 2000 + seconds, fee: '0.000000000000',
@@ -466,6 +466,9 @@ for (const [name, input, possible, impossible] of [
 test('a member may have started from a snapshot that an owner renewed unseen', async () => {
 	for (const refused of [true, false]) for (const order of [(v: object) => v, reordered]) {
 		assert.equal(await act(bySnapshot, order(inPaidTime(now + DAY, refused)), 'member'), 'ready');
+		// The renewal needs two numbers before the start. Without the command, the start may have come sooner.
+		assert.equal(await act(bySnapshot, order(inPaidTime(now + DAY, refused, [15, 16])), 'member'), 'unknown');
+		assert.equal(await act(undefined, order(inPaidTime(now + DAY, refused, [15, 16])), 'member'), 'ready');
 		// Nobody can have started from it before it was bought.
 		assert.equal(await act(bySnapshot, order(hiding(now - 1001, { refused, ...boughtAt(now - 1000) })), 'member'), 'unknown');
 	}
@@ -473,7 +476,7 @@ test('a member may have started from a snapshot that an owner renewed unseen', a
 
 // Core renews nothing while a job awaits reconciliation, so a job that a member sees can rule out the unseen
 // renewals that a paid time would need.
-const firstDay = [day('saved', 'saved', 'default', 1)];
+const firstDay = [day('saved', 'saved', 'default', 5)];
 const renewedBy = (last: number) => ({ snapshots: [until(last + 2 * DAY)], storage: firstDay });
 for (const input of [begin('create'), begin('fork', { source: 'machine80' }), bySnapshot] as Command[]) {
 	test(`a hidden ${input.action.op} after the last unseen renewal: a member's command is confirmed only then`, async () => {
@@ -489,15 +492,15 @@ const waiting = (id: string, start: number, expires: number, at: number[]) => ({
 	...paidJob(id, { start, stop: null, expires, state: 'pending' }), receipts: histories(lost([1, 2, 3]).receipts.slice(0, 2), id, 'default', at)
 });
 const unanswered = (last: number, ...others: object[]) => ({
-	...spaced, active: 2, blocked: true, ...renewedBy(last), runs: [waiting('three', now - 2000, now - 999, [90, 92]), ...others, ...spaced.runs]
+	...spaced, active: 2, blocked: true, ...renewedBy(last), runs: [waiting('three', now - 2000, now - 999, [90, 94]), ...others, ...spaced.runs]
 });
-const limitedLater = waiting('two', now - 2000, now - 1, [91, 93]);
+const limitedLater = waiting('two', now - 2000, now - 1, [91, 95]);
 // The lost job ended a second after it started. Core learned of it only after the long one had ended.
 const unsettled = (start: number, long: object, changes: object) => ({
 	...fixtureView(), as_of: now + 3 * DAY, storage: firstDay, ...changes,
-	runs: [long, { ...lost([11, 12, 17]), state: 'removed', start, stop: start + 1, expires: start + 1 }]
+	runs: [long, { ...lost([12, 13, 17]), state: 'removed', start, stop: start + 1, expires: start + 1 }]
 });
-const thenWaiting = (view: any) => ({ ...view, active: 1, blocked: true, runs: [waiting('two', view.as_of - 9, view.as_of - 5, [20, 21]), ...view.runs] });
+const thenWaiting = (view: any) => ({ ...view, active: 1, blocked: true, runs: [waiting('two', view.as_of - 9, view.as_of - 5, [22, 23]), ...view.runs] });
 const twoDays = ranFor(180000, '5.000000000000');
 for (const [name, input, possible, impossible] of [
 	['a job that still awaits its stop', undefined, unanswered(now - 1000), unanswered(now - 999)],
@@ -520,7 +523,95 @@ for (const [name, input, possible, impossible] of [
 }
 
 // An owner sees every paid day. A member doesn't see one that an owner bought for them.
-const hidden = later(now + DAY + 5, extended.storage, now + 3 * DAY);
+// Core numbers the hold and the settlement of each day one after the other. So an unseen day needs two unused
+// numbers in a row, at a time when Core sold that day.
+const secondDay = (shift: number) => ({
+	...later(now + DAY + 5, [day('saved', 'saved'), day('two', 'saved', 'default', 15 + shift)], now + 3 * DAY),
+	runs: [buying, second('five', now + DAY + 5, [14 + shift, 17 + shift])]
+});
+const hidden = secondDay(2);
+const other = { ...until(0), id: 'more', name: 'more' };
+const deleted = (view: any) => ({ ...view, snapshots: [] });
+// Two snapshots were bought in one second and both lasted beyond the second job, a day later.
+const both = (at: number, ends = [now + 3 * DAY, now + 3 * DAY]) => ({
+	...later(now + DAY + 5, [day('saved', 'saved'), day('more', 'more', 'default', 13)]), runs: [second('four', now, [9, 15]), second('five', now + DAY + 5, [at, at + 1])],
+	snapshots: [until(ends[0]), { ...other, expires: ends[1] }]
+});
+// The unused numbers between the purchase and the later job, with a one-second job among them.
+const around = (start: number, at: number[], next: number) => ({
+	...later(now + DAY + 5, [day('saved', 'saved')], now + 3 * DAY),
+	runs: [buying, second('six', start, at), second('five', now + DAY + 5, [next, next + 1])]
+});
+// The snapshot needed an unseen day before the later job. With the visible renewal after it, that makes three.
+const endingOn = (days: number) => ({
+	...later(now + DAY + 5, [day('saved', 'saved'), day('two', 'saved', 'default', 18)], now + days * DAY), runs: [buying, second('five', now + DAY + 5, [16, 17])]
+});
+const replayed = (next: number, changes = {}) => ({
+	...later(now + DAY + 5, [day('saved', 'saved'), day('two', 'saved', 'default', next + 1)]), runs: [buying, second('five', now + DAY + 5, [next, next + 3])], ...changes
+});
+// Both snapshots need another day before the last job, unless the second one was bought a day after it could have been.
+const oneForTwo = (at: number) => ({
+	...later(now + 2 * DAY + 5, [day('saved', 'saved'), day('two', 'saved', 'default', 14), day('more', 'more', 'default', 16)]),
+	runs: [buying, second('five', now + 2 * DAY + 5, [at, at + 1])], snapshots: [until(now + 3 * DAY), { ...other, expires: now + 3 * DAY + 10 }]
+});
+// Someone bought one snapshot and renewed the other in the same gap. Three days of the first one are visible after it.
+const purchaseToo = (at: number) => ({
+	...later(now + 2 * DAY + 5, [day('saved', 'saved', 'default', 2), day('two', 'saved', 'default', 5), ...[0, 2, 4].map(i => day('gone' + i, 'gone', 'default', at + i))], now + 3 * DAY),
+	runs: [second('four', now, [1, 4]), second('five', now + 2 * DAY + 5, [at + 6, at + 7])]
+});
+// Core settled two overdue jobs at once, and someone else's between them. It sold nothing then, and nothing after the last job.
+const settledTogether = (at: number) => ({
+	...later(now + 20, [day('saved', 'saved')], now + 2 * DAY), active: 1, blocked: true,
+	runs: [buying, second('six', now + 5, [14, 16]), second('five', now + 5, [15, 19]), waiting('two', now + 10, now + 12, [at, at + 1])]
+});
+for (const [name, input, possible, impossible] of [
+	['between two others', extend(), hidden, secondDay(1)],
+	['with no number at all', extend(), hidden, secondDay(0)],
+	['between two others, with the snapshot since deleted', extend(), deleted(hidden), deleted(secondDay(1))],
+	['for each of two snapshots', undefined, both(20), both(19)],
+	['for each of two snapshots that end on different days', undefined, both(20, [now + 2 * DAY, now + 3 * DAY]), both(18, [now + 2 * DAY, now + 3 * DAY])],
+	['in one gap, not in two halves', undefined, around(now + 5, [14, 17], 20), around(now + 5, [15, 17], 19)],
+	['before the paid time ended', undefined, around(now + DAY - 1, [14, 17], 20), around(now + DAY, [14, 17], 20)],
+	['after the purchase', undefined, around(now + 5, [14, 17], 20), { ...around(now + 5, [14, 16], 17), runs: [second('four', now, [7, 13]), second('six', now + 5, [14, 16]), second('five', now + DAY + 5, [17, 18])] }],
+	['and counts towards the listed expiry', undefined, endingOn(3), endingOn(2)],
+	['before a replay long after the snapshot expired', extend(), replayed(16, { as_of: now + 9 * DAY }), replayed(15, { as_of: now + 9 * DAY })],
+	['when another snapshot was bought a day later than it could have been', undefined, oneForTwo(20), oneForTwo(19)],
+	['after two overdue jobs, not between their settlements', undefined, settledTogether(22), settledTogether(20)],
+	['for a purchase and another snapshot\'s renewal a day later', undefined, purchaseToo(11), purchaseToo(10)],
+	['for a purchase that is itself unseen', extend(), { ...fixtureView(), storage: [day('two', 'saved', 'default', 11)] }, { ...fixtureView(), storage: [day('two', 'saved', 'default', 10)] }]
+] as [string, Command | undefined, object, object][]) {
+	test(`an unseen day has two numbers in a row ${name}`, async () => {
+		for (const order of [(v: object) => v, reordered]) for (const command of [input, undefined]) {
+			assert.equal(await act(command, order(possible), 'member'), 'ready');
+			assert.equal(await act(command, order(impossible), 'member'), 'unknown');
+		}
+	});
+}
+// Each snapshot needs another day before the last job. Each pair of unused numbers has a job of its own after it.
+const crowd = (snapshots: number, pairs: number) => {
+	const ids = Array.from({ length: snapshots }, (_, i) => 'disk' + i), from = 11 + 2 * snapshots;
+	return {
+		...later(now + DAY + 5, ids.map((id, i) => day(id, id, 'default', 11 + 2 * i))), snapshots: ids.map(id => ({ ...until(now + 3 * DAY), id, name: id })),
+		runs: [second('four', now, [9, from]), ...Array.from({ length: pairs }, (_, i) => second('job' + i, i === pairs - 1 ? now + DAY + 5 : now + 5 + i, [from + 3 + 4 * i, from + 4 + 4 * i]))]
+	};
+};
+// One snapshot lasted nine days. Someone else renewed it between jobs that ran every eight hours.
+const nineDays = (...more: object[]) => ({
+	...later(now + 8 * DAY, [day('saved', 'saved')], now + 9 * DAY), as_of: now + 8 * DAY + 2,
+	runs: [buying, ...Array.from({ length: 24 }, (_, i) => second('job' + i, now + (i + 1) * DAY / 3, [20 + 10 * i, 21 + 10 * i])), ...more]
+});
+test('a member view is withheld only if Web can rule out every way to fit the unseen days', async () => {
+	assert.equal(await act(undefined, crowd(4, 4), 'member'), 'ready');
+	assert.equal(await act(undefined, crowd(4, 3), 'member'), 'unknown');
+	// A contradiction between the jobs, or with one snapshot, shows however many ways there are for the rest.
+	const large = crowd(12, 12);
+	assert.equal(await act(undefined, { ...large, runs: [...large.runs, second('early', now + DAY + 4, [90, 91])] }, 'member'), 'unknown');
+	assert.equal(await act(undefined, { ...large, storage: [...large.storage, ...[93, 95, 97].map(i => day('gone' + i, 'gone93', 'default', i))] }, 'member'), 'unknown');
+	assert.equal(await act(undefined, nineDays(), 'member'), 'ready');
+	assert.equal(await act(undefined, nineDays(second('early', now + 8 * DAY - 1, [300, 301])), 'member'), 'unknown');
+	// There are too many ways to try them all.
+	assert.equal(await act(undefined, crowd(12, 11), 'member'), 'ready');
+});
 for (const [name, input, view] of [
 	['an unseen renewal', begin('create'), { ...started, snapshots: [until(now - 2000 + 2 * DAY)], storage: [day('saved', 'saved')] }],
 	['an unseen renewal, the snapshot bought the second the machine stopped', save, world({ snapshots: [snapshot, { ...until(now - 2800 + 2 * DAY), name: 'other' }], storage: [day('saved', 'saved')] })],
