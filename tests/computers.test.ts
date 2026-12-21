@@ -870,6 +870,14 @@ test('one history gives one answer in every row order: a crowded month that fits
 		assert.deepEqual(await browse(view, renew), { balance: true, status: 303, request: false, sends: 1 });
 	}
 });
+// Fewer unseen numbers that still leave room. A search that never starts again misses the first. A search that
+// numbers snapshots in row order misses the second in one of the orders.
+test('one history gives one answer in every row order: crowded months that just fit', async () => {
+	const renew = { ...extend({ source: 'd63' }), request: 'd108' } as Command;
+	for (const close of [{ from: 19, by: 4 }, { from: 246, by: 2 }]) for (const view of orders(crowdedMonth(close))) {
+		assert.deepEqual(await browse(view, renew), { balance: true, status: 303, request: false, sends: 1 });
+	}
+});
 // Ten fewer unseen numbers before 169 leave no room for the days others bought, and the search proves it.
 test('one history gives one answer in every row order: a crowded month with no room', async () => {
 	const renew = { ...extend({ source: 'd63' }), request: 'd108' } as Command;
