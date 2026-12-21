@@ -926,6 +926,27 @@ test('a long history is still withheld when its days can\'t fit', async () => {
 		for (const role of ['owner', 'member'] as const) assert.equal(await act(undefined, paidWhileRunning(n, { extra: 2 * DAY }), role), 'unknown');
 	}
 });
+// Many paid snapshots, each bought between records of others that a member sees only as gaps. Every gap could
+// hold days that others renewed unseen, more than one search can track. An owner sees no gaps.
+const crowdedGaps = (n: number, { stopped = false, runs = [] as object[] } = {}) => {
+	const view = paidWhileRunning(n, { stopped });
+	const spread = (rows: any[]) => rows.map(r => ({ ...r, receipts: r.receipts.map((x: any) => ({ ...x, sequence: x.sequence < 10 ? x.sequence : 2 * x.sequence - 10 - (x.sequence % 2) })) }));
+	const kept = view.storage.map((d, i) => ({ ...snapshot, id: d.id, name: 'keep_' + i, paid: true, expires: d.receipts[0].recorded_at_ms / 1000 + DAY }));
+	return { ...view, runs: [...spread(view.runs), ...runs], storage: spread(view.storage), snapshots: [view.snapshots[0], ...kept] };
+};
+test('a history too uncertain to check keeps its running jobs and Stop, and nothing else', async () => {
+	const view = crowdedGaps(320);
+	assert.equal((await computerView(JSON.stringify(view), core, 'owner')).limited, false);
+	assert.deepEqual(await computerView(JSON.stringify(view), core, 'member'), {
+		account: core, as_of: view.as_of, limited: true, runs: [{ id: 'one', size: 'default', start: now, expires: now + 3600 }]
+	});
+	// Core takes the stop. Without a whole history, Web confirms neither it nor a purchase.
+	assert.deepEqual(await browse(crowdedGaps(320, { stopped: true }), stop), { balance: false, status: 503, request: true, sends: 1 });
+	assert.deepEqual(await browse(view, { ...buy({ source: 'one' }), request: 'disk320' }), { balance: false, status: 503, request: true, sends: 1 });
+	// A job that began before an earlier one contradicts the jobs alone, so nothing is shown.
+	const contradicted = crowdedGaps(320, { runs: [second('late', now - 100, [1300, 1301])] });
+	for (const role of ['owner', 'member'] as const) assert.equal(await act(undefined, contradicted, role), 'unknown');
+});
 // Two fewer before 98 is a month the search can neither fit nor rule out in its budget, so it is unproved.
 test('one history gives one answer in every row order: a crowded month the search can\'t settle', async () => {
 	const renew = { ...extend({ source: 'd63' }), request: 'd108' } as Command;
