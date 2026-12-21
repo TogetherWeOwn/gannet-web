@@ -110,11 +110,13 @@ function requireAgreement(facts: Facts) {
 		requireValid(!first || first.snapshot === first.id);
 	}
 	requireValid(!runs.some(r => sizes.has(r.id)));
+	const named = new Set(storage.flatMap(d => [d.id, d.snapshot]));
+	const started = new Set(runs.filter(r => r.start !== null).map(r => r.size));
 	for (const { id, size, paid, expires } of snapshots) {
 		// Whoever sees a paid snapshot bought its first day or is an owner.
 		if (paid) requireValid(as_of < expires && days.get(id)?.snapshot === id);
-		else requireValid(!storage.some(d => d.id === id || d.snapshot === id));
-		requireValid(!complete || runs.some(r => r.start !== null && r.size === size));
+		else requireValid(!named.has(id));
+		requireValid(!complete || started.has(size));
 	}
 	return fitsTimeline(facts);
 }
@@ -207,20 +209,41 @@ export function fitsTimeline({ complete, as_of, runs, storage, snapshots }: Omit
 		}
 		return low;
 	};
+	// A snapshot can be bought until a day after the last job of its size that Core kept stopped. So for each size,
+	// keep that time for the jobs opened so far, in ledger order. A job that a later one took over no longer counts
+	// from then. Only a command names such a job, so there are few of them, and they are checked one by one.
+	const jobs = runs.filter(r => r.state !== 'refused');
+	const taken = jobs.filter(r => r.takenBy);
+	const sources = new Map<MachineSize, { at: number[]; until: number[] }>();
+	for (const r of jobs.filter(r => !r.takenBy).toSorted((a, b) => opened(a) - opened(b))) {
+		const { at, until } = sources.get(r.size) ?? sources.set(r.size, { at: [], until: [] }).get(r.size)!;
+		until.push(latestOf(until[at.length - 1] ?? 0, (r.stop ?? as_of) + DAY));
+		at.push(opened(r));
+	}
+	const boughtBy = (first: History) => {
+		const { at, until } = sources.get(first.size) ?? { at: [], until: [] };
+		const time = opened(first);
+		const still = taken.filter(r => r.size === first.size && opened(r) < time && r.takenBy! >= time);
+		return latestOf(until[below(at, time) - 1] ?? 0, ...still.map(r => (r.stop ?? as_of) + DAY));
+	};
 	// Every loop below counts its work here, and every copy the cells it makes. Long loops stop past the budget.
 	let steps = 2 * events.length;
-	const lives = ids.map((id, i) => {
+	const shapes = ids.map(id => {
 		const end = ends.get(id), bought = opens.get(id) ?? -1, days = owned.get(id)!;
 		const first = firsts.get(id);
-		if (complete && first) {
-			// Someone bought it from a job that Core still kept. An owner sees that job.
-			const sources = runs.filter(r => r.state !== 'refused' && r.size === first.size
-				&& opened(r) < opened(first) && !(r.takenBy && r.takenBy < opened(first)));
-			limit(bought, latestOf(0, ...sources.map(r => (r.stop ?? as_of) + DAY)) - 1);
-		}
+		// Someone bought it from a job that Core still kept. An owner sees that job.
+		if (complete && first) limit(bought, boughtBy(first) - 1);
 		// The last event that its paid time must reach, and the gaps before it where its unseen days can be.
 		const last = end !== undefined ? events.length - 1 : latestOf(days.findLast(e => e !== bought) ?? -1, use?.snapshot === id ? used : -1);
-		const open = gaps.slice(below(gaps, bought + 1), below(gaps, last + 1));
+		const gapsFrom = below(gaps, bought + 1);
+		return { end, bought, days, last, gapsFrom, gapsTo: latestOf(gapsFrom, below(gaps, last + 1)) };
+	});
+	// A box of the search below holds this many numbers. A view too big for one stays unproved. Count them before
+	// anything is built for each snapshot, because that grows the same way.
+	const cells = 2 * (events.length + ids.length) + 2 * shapes.reduce((sum, { gapsFrom, gapsTo }) => sum + gapsTo - gapsFrom + 1, 0);
+	if (cells > MOST_BOX) return;
+	const lives = shapes.map(({ end, bought, days, last, gapsFrom, gapsTo }, i) => {
+		const open = gaps.slice(gapsFrom, gapsTo);
 		// Its count of unseen days changes only at those gaps, and its visible days only at its own events. So the
 		// events between two changes are one part, and the first and the last of them stand for the rest.
 		const at = (event: number) => ({
@@ -231,9 +254,6 @@ export function fitsTimeline({ complete, as_of, runs, storage, snapshots }: Omit
 		steps += 2 * parts.length;
 		return { end, bought, purchase: events.length + i, last, open, parts, at, spans: [] as { from: number; to: number; key: number; shown: number; longest: number }[] };
 	});
-	// A box of the search below holds this many numbers. A view too big for one stays unproved.
-	const cells = 2 * (events.length + lives.length) + 2 * lives.reduce((sum, { open }) => sum + open.length + 1, 0);
-	if (cells > MOST_BOX) return;
 
 	// What is still open: the first and the last time that each event and then each purchase can have, and the
 	// fewest and the most unseen days that each snapshot can have had before each gap where it can have more.
@@ -257,7 +277,7 @@ export function fitsTimeline({ complete, as_of, runs, storage, snapshots }: Omit
 	for (const from of events.keys()) {
 		if (from && !room[from]) continue;
 		for (let to = from, days = 0; to < events.length && days * DAY < latest[to] - soonest[from]; days += room[++to] ?? 0) {
-			if (++steps > MOST_STEPS || spans.length * 4 > MOST_CELLS) return;
+			if (++steps > MOST_STEPS || spans.length >= MOST_BOX) return;
 			if ((to + 1 === events.length || room[to + 1]) && (days + 1) * DAY <= latest[to] - soonest[from]) spans.push({ from, to, days });
 		}
 	}
@@ -267,7 +287,7 @@ export function fitsTimeline({ complete, as_of, runs, storage, snapshots }: Omit
 	for (const { bought, last, at, spans: within } of lives) {
 		for (let s = below(starts, bought + 1); s < spans.length && spans[s].from <= last; s++) {
 			const { from, to, days } = spans[s];
-			if (++steps > MOST_STEPS || ++held * 5 > MOST_CELLS) return;
+			if (++steps > MOST_STEPS || ++held > MOST_BOX) return;
 			if (to > last) continue;
 			const start = at(from), length = days + at(to).shown - start.shown + 2 - start.renews;
 			within.push({ from, to, key: start.key, shown: start.shown, longest: length * DAY - 1 });
@@ -356,6 +376,11 @@ export function fitsTimeline({ complete, as_of, runs, storage, snapshots }: Omit
 	// day that has to come last goes last, so if this finds no room, there is none.
 	function place({ low, least, most }: Box) {
 		const open = (gap: number) => ((low[gap - 1] ?? 0) <= obeys[gap] ? room[gap] : 0);
+		// Each unseen day that the box needs is one entry below. More than a box holds is more than a search can track.
+		if (lives.reduce((sum, { open: kept }, life) => sum + least[life][kept.length], 0) > MOST_BOX) {
+			steps = MOST_STEPS + 1;
+			return;
+		}
 		const days: { life: number; from: number; to: number; starts: number }[] = [];
 		for (const [life, { purchase, open: kept, at }] of lives.entries()) {
 			for (let n = 0; n < least[life][kept.length]; n++) {
