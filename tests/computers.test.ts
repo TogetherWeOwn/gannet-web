@@ -951,6 +951,12 @@ test('a history too uncertain to check keeps its running jobs and Stop, and noth
 	const contradicted = crowdedGaps(320, { runs: [second('late', now - 100, [1300, 1301])] });
 	for (const role of ['owner', 'member'] as const) assert.equal(await act(undefined, contradicted, role), 'unknown');
 });
+// A stopped job is a claim about money, so a limited view leaves it out with every other job that isn't running.
+test('a limited view lists only the jobs that Core reports as running', async () => {
+	const view = crowdedGaps(320, { runs: [second('early', now - 10, [5, 6])] });
+	assert.equal((await computerView(JSON.stringify(view), core, 'owner')).limited, false);
+	assert.deepEqual((await computerView(JSON.stringify(view), core, 'member')).runs, [{ id: 'one', size: 'default', start: now, expires: now + 3600 }]);
+});
 // Two fewer before 98 is a month the search can neither fit nor rule out in its budget, so it is unproved.
 test('one history gives one answer in every row order: a crowded month the search can\'t settle', async () => {
 	const renew = { ...extend({ source: 'd63' }), request: 'd108' } as Command;
