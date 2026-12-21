@@ -14,7 +14,8 @@ type Provider = {
 	close(): Promise<void>;
 	log: { ev: string; attempt: string; route: string; model: string; p_ts: number; id?: string }[];
 	scenarios: Map<string, Record<string, object>>;
-	attempts: Map<string, { evidence(): { state: string } }>;
+	attempts: Map<string, { evidence(): { state: string; usage?: { input: number; output: number; cached: number } } }>;
+	received: Map<string, { route: string; headers: Record<string, string>; input: { messages?: { role: string; content: string }[] } }>;
 };
 type Line = {
 	type: string; request: string; attempt: string; band: string; seq: number; recv_ts: number;
@@ -36,10 +37,14 @@ const { startProvider } = await import(join(gateway, 'test/provider.mjs'));
 export const { chat }: { chat: Chat } = await import(join(gateway, 'test/runtime.mjs'));
 
 export async function runtime() {
-	const provider: Provider = await startProvider(0);
+	const routes = JSON.parse(readFileSync(join(gateway, 'wrangler.toml'), 'utf8').split("'''")[1]);
+	// Throwaway credentials that only Core and the simulated suppliers share. Web never sees one.
+	const supplierKeys: Record<string, string> = Object.fromEntries(routes.map((r: { id: string }) => [r.id, random()]));
+	const provider: Provider = await startProvider(0, undefined, supplierKeys);
 	const persist = mkdtempSync(join(tmpdir(), 'gannet-m6-'));
 	const systemKey = random();
 	const webKey = random();
+	const promptKey = random();
 	const directory: Record<string, object> = {};
 	const ticket = (user: string, ...accounts: string[]) => {
 		const value = random();
@@ -53,9 +58,9 @@ export async function runtime() {
 		ana: ticket('ana', 'east'),
 		lee: ticket('lee', 'mobile'),
 		cy: ticket('cy', 'west'),
-		dev: ticket('dev', 'interruptions')
+		dev: ticket('dev', 'interruptions'),
+		kim: ticket('kim', 'prompts')
 	};
-	const routes = JSON.parse(readFileSync(join(gateway, 'wrangler.toml'), 'utf8').split("'''")[1]);
 	for (const r of routes) r.url = `http://127.0.0.1:${provider.port}/${r.id}`;
 	const built = resolve('.svelte-kit/cloudflare');
 	const worker = join(built, 'worker');
@@ -82,6 +87,8 @@ export async function runtime() {
 				],
 				durableObjects: { ACCOUNT: { className: 'Account', useSQLite: true }, CAPACITY: { className: 'Capacity', useSQLite: true } },
 				bindings: {
+					PROMPT_KEY: promptKey,
+					...Object.fromEntries(Object.entries(supplierKeys).map(([id, key]) => [`SUPPLIER_KEY_${id.toUpperCase().replaceAll('-', '_')}`, key])),
 					SYSTEM_KEY: systemKey, WEB_KEY: webKey, GANNET_MODE: 'synthetic', ROUTES: JSON.stringify(routes),
 					LEASE_MS: '5000', RENEW_MS: '1000', KEEPALIVE_MS: '1000', FIRST_BYTE_TIMEOUT_MS: '1500', SUPPLY_RETRY_MS: '30000'
 				},
@@ -109,6 +116,9 @@ export async function runtime() {
 		if (!r.ok) throw new Error(`${account} ${op} returned ${r.status}`);
 		return { status: r.status, json: await r.json() };
 	}
+	/** How many stored files hold this text, write-ahead logs included. */
+	const found = (text: string) => readdirSync(persist, { recursive: true, encoding: 'utf8', withFileTypes: true })
+		.filter((f) => f.isFile() && readFileSync(join(f.parentPath, f.name)).includes(text)).length;
 	function stored(account: string, request: string) {
 		for (const file of readdirSync(persist, { recursive: true, encoding: 'utf8' }).filter((s) => s.endsWith('.sqlite'))) {
 			const db = new DatabaseSync(join(persist, file), { readOnly: true, readBigInts: true });
@@ -145,17 +155,18 @@ export async function runtime() {
 			['mobile', 'lee', null, '0.001900000001'],
 			['east', 'ana', 'ben', '20.000000000000'],
 			['west', 'cy', 'ben', '0.000000004800'],
-			['interruptions', 'ana', 'dev', '9007.199254740995']
+			['interruptions', 'ana', 'dev', '9007.199254740995'],
+			['prompts', 'kim', null, '1.000000000000']
 		] as const) {
 			await system(id, 'create', { owner, kind: member ? 'team' : 'personal', name: member ? 'Acme Robotics' : 'Personal' });
 			if (member) await system(id, 'members/add', { by: owner, user: member, role: 'member' });
 			await system(id, 'ledger/credit', { event: 'initial', credit: { source: 'monthly', amount } });
 			await system(id, 'plan', {
-				seat_price: id === 'interruptions' ? '2000.000000000000' : '20.000000000000', members: member ? 2 : 1,
+				seat_price: id === 'interruptions' || id === 'prompts' ? '2000.000000000000' : '20.000000000000', members: member ? 2 : 1,
 				purchased: member ? 2 : 1, burst_enabled: false, burst_cap: '0.000000000000'
 			});
 		}
-		return { base, tickets, system, stored, provider, close, reconnect, core: () => mf.getWorker(services[0].service) };
+		return { base, tickets, system, stored, found, keys: [promptKey, ...Object.values(supplierKeys)], provider, close, reconnect, core: () => mf.getWorker(services[0].service) };
 	} catch (e) {
 		await close();
 		throw e;

@@ -3,7 +3,7 @@ import { createClient, type Receipts } from '@gannet/contract';
 import { resolve } from 'node:path';
 import { isDeepStrictEqual as same } from 'node:util';
 import type { Page } from 'playwright';
-import { chatCommand, receiptCommand } from '../src/lib/command.ts';
+import { chatCommand, receiptCommand, SAMPLE_QUESTION } from '../src/lib/command.ts';
 import { headline } from '../src/lib/contract.ts';
 import { receiptHref } from '../src/lib/receipts.ts';
 import type { runtime } from './private-runtime.ts';
@@ -42,8 +42,8 @@ export async function receiptJourney({ rt, page, other, token, otherToken, run, 
 
 	// Vary output so a neighboring receipt also has the wrong charge and balance.
 	for (const [i, id] of ids.entries()) {
-		provider.scenarios.set(id, { '*': { usage: { input: 4000, output: 1000 + i, cached: 0 }, chunks: 1 } });
-		const stream = (await run(chatCommand(base, id), token)).trim().split('\n').map((line) => JSON.parse(line));
+		provider.scenarios.set(id, { '*': { usage: { input: 40, output: 1000 + i, cached: 0 }, chunks: 1 } });
+		const stream = (await run(chatCommand(base, id, SAMPLE_QUESTION), token)).trim().split('\n').map((line) => JSON.parse(line));
 		const rows = stored(account, id);
 		check(id + ' command and SQLite', [stream[0].request, rows.map((r) => r.status), same(stream.at(-1).receipt, rows.at(-1))],
 			[id, ['held', 'settled'], true]);
@@ -122,7 +122,7 @@ export async function receiptJourney({ rt, page, other, token, otherToken, run, 
 	}
 
 	// The other team holds a different denial for the same key. Other IDs remain private.
-	const denied = JSON.parse(await run(chatCommand(base, 'x.html__data.json'), otherToken));
+	const denied = JSON.parse(await run(chatCommand(base, 'x.html__data.json', SAMPLE_QUESTION), otherToken));
 	const west = stored('west', 'x.html__data.json');
 	const otherHeaders = { authorization: 'Bearer ' + otherToken };
 	const otherAPI = await fetch(base + '/v1/receipts/x.html__data.json', { headers: otherHeaders });

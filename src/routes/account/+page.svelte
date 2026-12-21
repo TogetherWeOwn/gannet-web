@@ -87,9 +87,9 @@
 		{/if}
 	</section>
 
-	{#if data.model && data.command && data.requestId && data.state === 'complete'}
+	{#if data.model && data.requestId && data.state === 'complete'}
 		{#key data.account.id}
-			<RequestCommand model={data.model} command={data.command} requestId={data.requestId} />
+			<RequestCommand model={data.model} origin={data.origin} requestId={data.requestId} />
 		{/key}
 	{:else}
 		<p role="alert" class="panel alert">The command is unavailable. Check your account again before starting work.</p>
