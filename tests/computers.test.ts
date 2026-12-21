@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
-import { computerView } from '../src/lib/server/computer-view.ts';
+import { computerView, fitsTimeline } from '../src/lib/server/computer-view.ts';
 import { command, computers, intent, type Command } from '../src/lib/server/computers.ts';
 import { computerFixture, fixtureView } from '../src/lib/server/test/computers.ts';
 import { Directory, seed } from '../src/lib/server/test/identity.ts';
@@ -963,4 +963,12 @@ test('one history gives one answer in every row order: a crowded month the searc
 	for (const view of orders(crowdedMonth({ from: 98, by: 2 }))) {
 		assert.deepEqual(await browse(view, renew), { balance: false, status: 503, request: true, sends: 1 });
 	}
+	// Running out is not a contradiction, so the member keeps the limited view rather than losing it.
+	assert.equal((await computerView(JSON.stringify(crowdedMonth({ from: 98, by: 2 })), core, 'member')).limited, true);
+});
+// A valid crowded history where the first search spends its budget on cuts that don't matter. Only a search that
+// starts again with other cuts fits it in time.
+test('a search that gets stuck starts again and still fits a valid history', () => {
+	const history = JSON.parse(readFileSync(new URL('./support/restart-history.json', import.meta.url), 'utf8'));
+	for (const facts of orders(history)) assert.equal(fitsTimeline(facts), true);
 });
