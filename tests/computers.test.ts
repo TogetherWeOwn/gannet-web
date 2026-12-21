@@ -975,11 +975,12 @@ test('a search that gets stuck starts again and still fits a valid history', () 
 	const history = JSON.parse(readFileSync(new URL('./support/restart-history.json', import.meta.url), 'utf8'));
 	for (const facts of orders(history)) assert.equal(fitsTimeline(facts), true);
 });
-// Runs a module in a Node with a Worker's 64 MB heap and no core file, and returns the lines it prints.
+// Runs a module in a Node with a Worker's 64 MB heap and no core file, for at most a minute, and returns the lines
+// it prints.
 const inWorkerHeap = (code: string) => {
 	const view = JSON.stringify(new URL('../src/lib/server/computer-view.ts', import.meta.url).href);
 	const child = spawnSync('/bin/sh', ['-c', 'ulimit -c 0 && exec "$0" "$@"', process.execPath, '--max-old-space-size=64', '--input-type=module', '-e',
-		`import { readFileSync } from 'node:fs';\nconst { computerView, fitsTimeline } = await import(${view});\n${code}`], { encoding: 'utf8' });
+		`import { readFileSync } from 'node:fs';\nconst { computerView, fitsTimeline } = await import(${view});\n${code}`], { encoding: 'utf8', timeout: 60000 });
 	assert.equal(child.status, 0, child.stderr.slice(-2000));
 	return child.stdout.trim().split('\n').map(line => JSON.parse(line));
 };
@@ -1003,15 +1004,33 @@ test('a history too big to check keeps its running job and Stop in a 64 MB heap'
 	assert.deepEqual(await browse(crowdedGaps(1200, { stopped: true }), stop), { balance: false, status: 503, request: true, sends: 1 });
 });
 // Other lists that grow before the search: a snapshot renewed thousands of times between others' numbers over
-// fifty years, and sixty snapshots bought before a job ran out and kept for 20000 days. Neither may outgrow the heap.
+// fifty years, ten more that each keep nearly every span of those renewals, and sixty snapshots bought back to back
+// before a job ran out and kept for 20000 days, so others renewed each unseen. None may outgrow the heap.
 test('what the search prepares stays within a 64 MB heap', () => {
-	const lines = inWorkerHeap(`const DAY = 86400, row = (id, snapshot, at) => ({ id, snapshot, size: 'default', receipts: [{ sequence: at, status: 'held' }, { sequence: at + 1, status: 'settled' }] });
-		const renewals = Array.from({ length: 6000 }, (_, i) => row(i ? 'r' + i : 'x', 'x', 1 + 4 * i));
-		console.log(JSON.stringify(String(fitsTimeline({ complete: false, as_of: 50 * 365 * DAY, runs: [], storage: renewals,
-			snapshots: [{ id: 'x', name: 'x', size: 'default', expires: 50 * 365 * DAY + 10, paid: true }] }))));
-		const t = 1000000, kept = Array.from({ length: 60 }, (_, i) => row('s' + i, 's' + i, 2 + 4 * i));
-		const job = { id: 'j', size: 'default', state: 'removed', start: t, stop: t + 100, expires: t + 100, receipts: [{ sequence: 1, status: 'held' }, { sequence: 242, status: 'settled' }] };
+	const lines = inWorkerHeap(`const DAY = 86400, end = 50 * 365 * DAY, row = (id, snapshot, at) => ({ id, snapshot, size: 'default', receipts: [{ sequence: at, status: 'held' }, { sequence: at + 1, status: 'settled' }] });
+		const listed = ids => ids.map(id => ({ id, name: id, size: 'default', expires: end + 10, paid: true }));
+		const renewals = (n, from) => Array.from({ length: n }, (_, i) => row(i ? 'r' + i : 'x', 'x', from + 4 * i));
+		console.log(JSON.stringify(String(fitsTimeline({ complete: false, as_of: end, runs: [], storage: renewals(6000, 1), snapshots: listed(['x']) }))));
+		const first = Array.from({ length: 10 }, (_, i) => row('s' + i, 's' + i, 1 + 2 * i));
+		console.log(JSON.stringify(String(fitsTimeline({ complete: false, as_of: end, runs: [], storage: [...first, ...renewals(400, 21)], snapshots: listed([...first.map(d => d.id), 'x']) }))));
+		const t = 1000000, kept = Array.from({ length: 60 }, (_, i) => row('s' + i, 's' + i, 2 + 2 * i));
+		const job = { id: 'j', size: 'default', state: 'removed', start: t, stop: t + 100, expires: t + 100, receipts: [{ sequence: 1, status: 'held' }, { sequence: 122, status: 'settled' }] };
 		console.log(JSON.stringify(String(fitsTimeline({ complete: false, as_of: t + 20000 * DAY, runs: [job], storage: kept,
 			snapshots: kept.map(d => ({ id: d.id, name: d.id, size: 'default', expires: t + 20000 * DAY + 10, paid: true })) }))));`);
-	assert.deepEqual(lines, ['undefined', 'undefined']);
+	assert.deepEqual(lines, ['undefined', 'undefined', 'undefined']);
+});
+// An owner's snapshot was bought from a job of its size that Core kept, opened before it, within a day of its stop.
+const owned = (runs: object[], storage: object[]) => fitsTimeline({ complete: true, as_of: 300000, runs, snapshots: [], storage } as any);
+const keptJob = (id: string, size: string, start: number, stop: number, at: number[], takenBy?: number) =>
+	({ id, size, state: 'removed', start, stop, expires: stop, takenBy, receipts: [{ sequence: at[0], status: 'held' }, { sequence: at[1], status: 'settled' }] });
+const paidDay = (at: number) => ({ id: 'd', snapshot: 'd', size: 'default', receipts: [{ sequence: at, status: 'held' }, { sequence: at + 1, status: 'settled' }] });
+test('an owner\'s snapshot may come from any earlier job of its size, not only the last one', () => {
+	// The last default job stopped two days before the purchase, but an earlier one still ran then.
+	const runs = [keptJob('a', 'default', 1000, 260200, [1, 8]), keptJob('b', 'default', 2000, 2100, [2, 3]), keptJob('c', 'large', 175000, 175001, [4, 5])];
+	assert.equal(owned(runs, [paidDay(6)]), true);
+	assert.equal(owned(runs.slice(1), [paidDay(6)]), false);
+});
+test('an owner\'s snapshot needs a job opened before it, even one that a later job took over', () => {
+	assert.equal(owned([keptJob('a', 'default', 500, 600, [3, 4], 10)], [paidDay(1)]), false);
+	assert.equal(owned([keptJob('a', 'default', 500, 600, [1, 2], 10)], [paidDay(3)]), true);
 });
