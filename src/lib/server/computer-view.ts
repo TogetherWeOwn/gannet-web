@@ -60,10 +60,11 @@ function runState(value: unknown): RunState {
 export const DAY = 86400;
 const LONGEST_JOB = 7 * DAY;
 const MOST_STEPS = 240000000;
-// The numbers that the boxes of one search may hold together, and that one box may hold. Checking a box's history
-// takes about 100 bytes for each of its numbers, so a search fits in 64 MB, half of a Worker's memory.
+// The numbers that the boxes of one search may hold together, and that one box may hold. A box holds a time for
+// each event and purchase, and counts only where a snapshot can have unseen days. Checking its history takes about
+// 300 bytes for each of its numbers, so a search fits in 64 MB, half of a Worker's memory.
 const MOST_CELLS = 4000000;
-const MOST_BOX = 250000;
+const MOST_BOX = 100000;
 
 const distinct = (values: unknown[]) => new Set(values).size === values.length;
 
@@ -184,37 +185,59 @@ export function fitsTimeline({ complete, as_of, runs, storage, snapshots }: Omit
 	// Core pays a snapshot for one day from its purchase. A renewal adds a day, only during the last paid one.
 	// Snapshots go in ledger order, so the order of the rows can't change the search.
 	const ids = [...new Set(storage.toSorted((a, b) => opened(a) - opened(b)).map(d => d.snapshot))];
-	// A box of the search below holds at most this many numbers. A view too big for one stays unproved.
-	const cells = 2 * (ids.length + 1) * (events.length + ids.length);
-	if (cells > MOST_BOX) return false;
+	const ends = new Map(snapshots.map(s => [s.id, s.expires]));
+	const firsts = new Map(storage.map(d => [d.id, d]));
+	const opens = new Map<string, number>();
+	const owned = new Map(ids.map(id => [id, [] as number[]]));
+	for (const [i, e] of events.entries()) {
+		if (!opens.has(e.opens)) opens.set(e.opens, i);
+		owned.get(e.snapshot)?.push(i);
+	}
+	// Unseen days can only be in the gaps with room.
+	const gaps = [...room.keys()].filter(gap => room[gap] > 0);
+	// How many of these ascending numbers are less than the value.
+	const below = (sorted: number[], value: number) => {
+		let low = 0, high = sorted.length;
+		while (low < high) {
+			const middle = (low + high) >> 1;
+			if (sorted[middle] < value) low = middle + 1;
+			else high = middle;
+		}
+		return low;
+	};
+	// Every loop below counts its work here, and every copy the cells it makes. Long loops stop past the budget.
+	let steps = 2 * events.length;
 	const lives = ids.map((id, i) => {
-		const end = snapshots.find(s => s.id === id)?.expires;
-		const bought = events.findIndex(e => e.opens === id);
-		const renews = events.map((e, i) => (e.snapshot === id && i !== bought ? 1 : 0));
-		const first = storage.find(d => d.id === id);
+		const end = ends.get(id), bought = opens.get(id) ?? -1, days = owned.get(id)!;
+		const first = firsts.get(id);
 		if (complete && first) {
 			// Someone bought it from a job that Core still kept. An owner sees that job.
 			const sources = runs.filter(r => r.state !== 'refused' && r.size === first.size
 				&& opened(r) < opened(first) && !(r.takenBy && r.takenBy < opened(first)));
 			limit(bought, latestOf(0, ...sources.map(r => (r.stop ?? as_of) + DAY)) - 1);
 		}
-		// The visible paid days before each event, and the last event that its paid time must reach.
-		const shown = [0];
-		for (const e of events) shown.push(shown[shown.length - 1] + (e.snapshot === id ? 1 : 0));
-		shown.pop();
-		return {
-			end, bought, renews, purchase: events.length + i, shown,
-			last: end !== undefined ? events.length - 1 : latestOf(renews.lastIndexOf(1), use?.snapshot === id ? used : -1)
-		};
+		// The last event that its paid time must reach, and the gaps before it where its unseen days can be.
+		const last = end !== undefined ? events.length - 1 : latestOf(days.findLast(e => e !== bought) ?? -1, use?.snapshot === id ? used : -1);
+		const open = gaps.slice(below(gaps, bought + 1), below(gaps, last + 1));
+		// Its count of unseen days changes only at those gaps, and its visible days only at its own events. So the
+		// events between two changes are one part, and the first and the last of them stand for the rest.
+		const at = (event: number) => ({
+			key: below(open, event + 1), shown: below(days, event), renews: event !== bought && days[below(days, event)] === event ? 1 : 0
+		});
+		const starts = [...new Set([0, ...days.flatMap(e => [e, e + 1]), ...open, last + 1])].filter(e => e < events.length).sort((a, b) => a - b);
+		const parts = starts.map((from, j) => ({ from, to: (starts[j + 1] ?? events.length) - 1, ...at(from) }));
+		steps += 2 * parts.length;
+		return { end, bought, purchase: events.length + i, last, open, parts, at, spans: [] as { from: number; to: number; key: number; shown: number; longest: number }[] };
 	});
+	// A box of the search below holds this many numbers. A view too big for one stays unproved.
+	const cells = 2 * (events.length + lives.length) + 2 * lives.reduce((sum, { open }) => sum + open.length + 1, 0);
+	if (cells > MOST_BOX) return false;
 
 	// What is still open: the first and the last time that each event and then each purchase can have, and the
-	// fewest and the most unseen days that each snapshot can have had before each event.
+	// fewest and the most unseen days that each snapshot can have had before each gap where it can have more.
 	type Box = { low: number[]; high: number[]; least: number[][]; most: number[][] };
-	// If a history needs fewer or more unseen days of this life before this event, they are on two sides of count.
-	type Cut = { life: number; event: number; count: number };
-	// Every loop below counts its work here, and every copy the cells it makes. Long loops stop past the budget.
-	let steps = (lives.length + 2) * events.length;
+	// If a history needs fewer or more unseen days of this life by this gap, they are on two sides of count.
+	type Cut = { life: number; key: number; count: number };
 	let budget = MOST_STEPS;
 	// With the counts fixed, each round settles one more step between a purchase and an event. After this many,
 	// the times only push each other on.
@@ -236,6 +259,20 @@ export function fitsTimeline({ complete, as_of, runs, storage, snapshots }: Omit
 			if ((to + 1 === events.length || room[to + 1]) && (days + 1) * DAY <= latest[to] - soonest[from]) spans.push({ from, to, days });
 		}
 	}
+	// A snapshot needs only the spans within its paid time.
+	let held = 0;
+	const starts = spans.map(s => s.from);
+	for (const { bought, last, at, spans: within } of lives) {
+		for (let s = below(starts, bought + 1); s < spans.length && spans[s].from <= last; s++) {
+			const { from, to, days } = spans[s];
+			if (++steps > MOST_STEPS || ++held * 5 > MOST_CELLS) return false;
+			if (to > last) continue;
+			const start = at(from), length = days + at(to).shown - start.shown + 2 - start.renews;
+			within.push({ from, to, key: start.key, shown: start.shown, longest: length * DAY - 1 });
+		}
+	}
+	// What one round of the narrowing below reads.
+	const work = 2 * events.length + lives.reduce((sum, { parts, open, spans: within }) => sum + parts.length + 2 * open.length + within.length, 0);
 
 	// Draws the limits in a box from each other. Returns false if two of them rule each other out.
 	function narrow({ low, high, least, most }: Box) {
@@ -248,7 +285,7 @@ export function fitsTimeline({ complete, as_of, runs, storage, snapshots }: Omit
 		const raise = (list: number[], i: number, value: number) => { if (value > list[i]) set(list, i, value); };
 		const lower = (list: number[], i: number, value: number) => { if (value < list[i]) set(list, i, value); };
 		while (changed) {
-			steps += lives.length * (events.length + spans.length);
+			steps += work;
 			changed = false;
 			// These limits only save work, so they needn't be the tightest.
 			if (++round > ROUNDS || steps > budget) return true;
@@ -260,8 +297,8 @@ export function fitsTimeline({ complete, as_of, runs, storage, snapshots }: Omit
 				lower(high, i - 1, high[i]);
 				if (asked[i] >= 0) lower(high, asked[i], high[i] - events[i].later);
 			}
-			for (const [life, { end, bought, purchase, renews, shown, last }] of lives.entries()) {
-				const few = least[life], many = most[life];
+			for (const [life, { end, bought, purchase, last, open, parts, spans: within }] of lives.entries()) {
+				const few = least[life], many = most[life], all = open.length;
 				if (bought >= 0) {
 					raise(low, purchase, low[bought]);
 					raise(low, bought, low[purchase]);
@@ -269,43 +306,43 @@ export function fitsTimeline({ complete, as_of, runs, storage, snapshots }: Omit
 					lower(high, bought, high[purchase]);
 				}
 				if (end !== undefined) {
-					raise(few, last, -whole(high[purchase] - end) - shown[last]);
-					lower(many, last, whole(end - low[purchase]) - shown[last]);
-					raise(low, purchase, end - (shown[last] + many[last]) * DAY);
-					lower(high, purchase, end - (shown[last] + few[last]) * DAY);
+					const shown = parts[parts.length - 1].shown;
+					raise(few, all, -whole(high[purchase] - end) - shown);
+					lower(many, all, whole(end - low[purchase]) - shown);
+					raise(low, purchase, end - (shown + many[all]) * DAY);
+					lower(high, purchase, end - (shown + few[all]) * DAY);
 				}
-				for (const event of events.keys()) {
-					if (event) {
-						raise(few, event, few[event - 1]);
-						lower(many, event, many[event - 1] + room[event]);
-					}
-					if (renews[event]) raise(few, event, 1 - shown[event]);
-					if (event <= last && low[event] > high[purchase]) raise(few, event, whole(low[event] - high[purchase]) + 1 - shown[event]);
-					lower(many, event, (high[event] < low[purchase] ? 0 : whole(high[event] - low[purchase]) + 2 - renews[event]) - shown[event]);
-					const fewest = shown[event] + few[event], greatest = shown[event] + many[event];
+				for (let key = 1; key <= all; key++) {
+					raise(few, key, few[key - 1]);
+					lower(many, key, many[key - 1] + room[open[key - 1]]);
+				}
+				for (const { from, to, key, shown, renews } of parts) {
+					if (renews) raise(few, key, 1 - shown);
+					if (to <= last && low[to] > high[purchase]) raise(few, key, whole(low[to] - high[purchase]) + 1 - shown);
+					lower(many, key, (high[from] < low[purchase] ? 0 : whole(high[from] - low[purchase]) + 2 - renews) - shown);
+					const fewest = shown + few[key], greatest = shown + many[key];
 					if (fewest > 0) {
-						raise(low, event, low[purchase] + sold(fewest + renews[event]));
-						lower(high, purchase, high[event] - sold(fewest + renews[event]));
+						raise(low, from, low[purchase] + sold(fewest + renews));
+						lower(high, purchase, high[from] - sold(fewest + renews));
 					}
 					if (greatest <= 0) {
-						raise(low, purchase, low[event]);
-						lower(high, event, high[purchase]);
-					} else if (event <= last) {
-						raise(low, purchase, low[event] - greatest * DAY + 1);
-						lower(high, event, high[purchase] + greatest * DAY - 1);
+						raise(low, purchase, low[to]);
+						lower(high, to, high[purchase]);
+					} else if (to <= last) {
+						raise(low, purchase, low[to] - greatest * DAY + 1);
+						lower(high, to, high[purchase] + greatest * DAY - 1);
 					}
 				}
-				for (let i = events.length - 1; i > 0; i--) {
-					lower(many, i - 1, many[i]);
-					raise(few, i - 1, few[i] - room[i]);
+				for (let key = all; key > 0; key--) {
+					lower(many, key - 1, many[key]);
+					raise(few, key - 1, few[key] - room[open[key - 1]]);
 				}
-				for (const { from, to, days } of spans) {
-					if (to > last || shown[from] + few[from] <= 0) continue;
-					const longest = (days + shown[to] - shown[from] + 2 - renews[from]) * DAY - 1;
+				for (const { from, to, key, shown, longest } of within) {
+					if (shown + few[key] <= 0) continue;
 					raise(low, from, low[to] - longest);
 					lower(high, to, high[from] + longest);
 				}
-				if (few.some((count, i) => count > many[i])) return false;
+				if (few.some((count, key) => count > many[key])) return false;
 			}
 			if (low.some((time, i) => time > high[i])) return false;
 		}
@@ -313,39 +350,39 @@ export function fitsTimeline({ complete, as_of, runs, storage, snapshots }: Omit
 	}
 
 	// Finds a gap for every unseen day that this box can't do without, and returns how many of each snapshot's
-	// come before each event. People tend to renew late in a paid day, so each day goes as late as it can. The day
-	// that has to come last goes last, so if this finds no room, there is none.
+	// come before each of its gaps. People tend to renew late in a paid day, so each day goes as late as it can. The
+	// day that has to come last goes last, so if this finds no room, there is none.
 	function place({ low, least, most }: Box) {
-		const open = room.map((days, gap) => ((low[gap - 1] ?? 0) <= obeys[gap] ? days : 0));
+		const open = (gap: number) => ((low[gap - 1] ?? 0) <= obeys[gap] ? room[gap] : 0);
 		const days: { life: number; from: number; to: number; starts: number }[] = [];
-		for (const [life, { purchase, shown, last }] of lives.entries()) {
-			for (let n = 0; n < (least[life][last] ?? 0); n++) {
-				if ((steps += events.length) > budget) return;
+		for (const [life, { purchase, open: kept, at }] of lives.entries()) {
+			for (let n = 0; n < least[life][kept.length]; n++) {
+				if ((steps += kept.length) > budget) return;
 				let from = -1, to = -1;
-				for (const gap of events.keys()) {
-					if (open[gap] < 1 || most[life][gap] <= n || (least[life][gap - 1] ?? 0) > n || low[purchase] + sold(shown[gap] + n + 1) > obeys[gap]) continue;
+				for (const [i, gap] of kept.entries()) {
+					if (open(gap) < 1 || most[life][i + 1] <= n || least[life][i] > n || low[purchase] + sold(at(gap).shown + n + 1) > obeys[gap]) continue;
 					if (from < 0) from = gap;
 					to = gap;
 				}
 				if (from < 0) return;
-				days.push({ life, from, to, starts: low[purchase] + sold(shown[from] + n + 1) });
+				days.push({ life, from, to, starts: low[purchase] + sold(at(from).shown + n + 1) });
 			}
 		}
 		days.sort((a, b) => b.from - a.from || b.starts - a.starts);
-		const plan = lives.map(() => events.map(() => 0));
-		steps += lives.length * events.length;
-		for (let gap = events.length - 1; gap >= 0; gap--) {
+		const plan = least.map(counts => counts.map(() => 0));
+		steps += cells;
+		for (const gap of gaps.toReversed()) {
 			steps += days.length;
 			let taken = 0;
 			for (const day of days.filter(d => d.to >= gap)) {
-				if (++taken > open[gap]) break;
+				if (++taken > open(gap)) break;
 				steps += days.length;
-				plan[day.life][gap]++;
+				plan[day.life][below(lives[day.life].open, gap) + 1]++;
 				days.splice(days.indexOf(day), 1);
 			}
 			if (days.some(d => d.from >= gap)) return;
 		}
-		for (const counts of plan) for (const gap of events.keys()) counts[gap] += counts[gap - 1] ?? 0;
+		for (const counts of plan) for (let key = 1; key < counts.length; key++) counts[key] += counts[key - 1];
 		return plan;
 	}
 
@@ -359,27 +396,31 @@ export function fitsTimeline({ complete, as_of, runs, storage, snapshots }: Omit
 			if (i) reasons.push({ to: i, from: i - 1, by: 0, cuts: [] });
 			if (asked[i] >= 0) reasons.push({ to: i, from: asked[i], by: later, cuts: [] });
 		}
-		for (const [life, { end, bought, purchase, renews, shown, last }] of lives.entries()) {
+		for (const [life, { end, bought, purchase, last, open, parts, at }] of lives.entries()) {
+			const counts = plan[life], cut = (count: number, key: number) => ({ life, key, count });
 			if (bought >= 0) reasons.push({ to: purchase, from: bought, by: 0, cuts: [] }, { to: bought, from: purchase, by: 0, cuts: [] });
-			for (const [event, unseen] of plan[life].entries()) {
-				const days = shown[event] + unseen, at = (count: number, on = event) => ({ life, event: on, count });
-				if (!days) reasons.push({ to: purchase, from: event, by: 0, cuts: [at(1)] });
+			for (const { from, to, key, shown, renews } of parts) {
+				const unseen = counts[key], days = shown + unseen;
+				if (!days) reasons.push({ to: purchase, from: to, by: 0, cuts: [cut(1, key)] });
 				else {
-					const by = sold(days + renews[event]);
-					reasons.push({ to: event, from: purchase, by, cuts: [at(by ? unseen : 1 - shown[event])] });
-					if (event <= last) reasons.push({ to: purchase, from: event, by: 1 - days * DAY, cuts: [at(unseen + 1)] });
+					const by = sold(days + renews);
+					reasons.push({ to: from, from: purchase, by, cuts: [cut(by ? unseen : 1 - shown, key)] });
+					if (to <= last) reasons.push({ to: purchase, from: to, by: 1 - days * DAY, cuts: [cut(unseen + 1, key)] });
 				}
-				if (unseen > (plan[life][event - 1] ?? 0)) {
-					const cuts = [at(unseen), at(unseen, event - 1)];
-					limits.push({ at: purchase, time: obeys[event] - sold(days), cuts });
-					if (event) limits.push({ at: event - 1, time: obeys[event], cuts });
-				}
-				if (end !== undefined && event === last) {
-					limits.push({ at: purchase, time: end - days * DAY, cuts: [at(unseen)] });
-					if (times[purchase] < end - days * DAY) {
-						times[purchase] = end - days * DAY;
-						why[purchase] = { to: purchase, from: -1, by: 0, cuts: [at(unseen + 1)] };
-					}
+			}
+			for (const [i, gap] of open.entries()) {
+				const unseen = counts[i + 1];
+				if (unseen <= counts[i]) continue;
+				const cuts = [cut(unseen, i + 1), cut(unseen, i)];
+				limits.push({ at: purchase, time: obeys[gap] - sold(at(gap).shown + unseen), cuts });
+				if (gap) limits.push({ at: gap - 1, time: obeys[gap], cuts });
+			}
+			if (end !== undefined) {
+				const unseen = counts[open.length], days = parts[parts.length - 1].shown + unseen;
+				limits.push({ at: purchase, time: end - days * DAY, cuts: [cut(unseen, open.length)] });
+				if (times[purchase] < end - days * DAY) {
+					times[purchase] = end - days * DAY;
+					why[purchase] = { to: purchase, from: -1, by: 0, cuts: [cut(unseen + 1, open.length)] };
 				}
 			}
 		}
@@ -415,7 +456,7 @@ export function fitsTimeline({ complete, as_of, runs, storage, snapshots }: Omit
 		let seed = attempt + 1;
 		const boxes: Box[] = [{
 			low: [...soonest, ...lives.map(() => 0)], high: [...latest, ...lives.map(() => as_of)],
-			least: lives.map(() => events.map(() => 0)), most: lives.map(l => events.map((_, i) => (i <= l.bought ? 0 : Infinity)))
+			least: lives.map(l => [0, ...l.open.map(() => 0)]), most: lives.map(l => [0, ...l.open.map(() => Infinity)])
 		}];
 		budget = most;
 		while (boxes.length) {
@@ -426,17 +467,17 @@ export function fitsTimeline({ complete, as_of, runs, storage, snapshots }: Omit
 			// A box cut short proves nothing.
 			if (steps > most) return;
 			if (!plan) continue;
-			const cuts = date(box, plan)?.filter(({ life, event, count }) => box.least[life][event] < count && count <= box.most[life][event]);
+			const cuts = date(box, plan)?.filter(({ life, key, count }) => box.least[life][key] < count && count <= box.most[life][key]);
 			if (!cuts) return true;
 			if (!cuts.length) continue;
 			// The first search takes the first cut. Later ones pick cuts by a seeded draw, so one bad
 			// choice can't sink every try, and the same rows still always give the same answer.
 			seed = (seed * 48271) % 2147483647;
-			const { life, event, count } = cuts[attempt ? seed % cuts.length : 0];
+			const { life, key, count } = cuts[attempt ? seed % cuts.length : 0];
 			steps += cells;
-			const fewer = { low: [...box.low], high: [...box.high], least: box.least.map(l => [...l]), most: box.most.with(life, box.most[life].with(event, count - 1)) };
-			const more = { ...box, least: box.least.with(life, box.least[life].with(event, count)), most: box.most.map(m => [...m]) };
-			boxes.push(...(plan[life][event] < count ? [fewer, more] : [more, fewer]));
+			const fewer = { low: [...box.low], high: [...box.high], least: box.least.map(l => [...l]), most: box.most.with(life, box.most[life].with(key, count - 1)) };
+			const more = { ...box, least: box.least.with(life, box.least[life].with(key, count)), most: box.most.map(m => [...m]) };
+			boxes.push(...(plan[life][key] < count ? [fewer, more] : [more, fewer]));
 		}
 		return false;
 	}
