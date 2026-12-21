@@ -85,7 +85,8 @@ type Facts = {
 export const opened = ({ receipts }: Pick<History, 'receipts'>) => receipts[0].sequence;
 
 // Core's account writer keeps these facts true together, in the part of the account a member can
-// see too. One valid record proves nothing in a view where another contradicts it.
+// see too. One valid record proves nothing in a view where another contradicts it. Returns whether one
+// timeline fits them all.
 function requireAgreement(facts: Facts) {
 	const { complete, as_of, active, retry_at, runs, storage, snapshots } = facts;
 	requireValid(runs.filter(r => r.state === 'running' || r.state === 'pending').length <= active);
@@ -115,7 +116,7 @@ function requireAgreement(facts: Facts) {
 		else requireValid(!storage.some(d => d.id === id || d.snapshot === id));
 		requireValid(!complete || runs.some(r => r.start !== null && r.size === size));
 	}
-	requireValid(fitsTimeline(facts));
+	return fitsTimeline(facts);
 }
 
 // What a command adds about one receipt: a time it came before, or the snapshot it used.
@@ -125,7 +126,8 @@ const latestOf = (...times: number[]) => times.reduce((a, b) => (a > b ? a : b))
 
 // One ledger numbers every receipt in the order Core wrote them. So one clock that never runs backwards
 // must fit all of them, whichever row they are in, and every paid day that a member can't see. Only a
-// whole history that fits proves that. A search that ends without one never does.
+// whole history that fits proves that. Returns true for one, false when none can fit, and nothing when the
+// search runs out first.
 export function fitsTimeline({ complete, as_of, runs, storage, snapshots }: Omit<Facts, 'active' | 'retry_at'>, use?: Use & { sequence: number }) {
 	// Core charges a paid day in one step. It also refuses a job, or reports its start missing, as it opens it.
 	if (![...storage, ...runs.filter(r => r.start === null)].every(r => r.receipts[1]?.sequence === opened(r) + 1)) return false;
@@ -231,7 +233,7 @@ export function fitsTimeline({ complete, as_of, runs, storage, snapshots }: Omit
 	});
 	// A box of the search below holds this many numbers. A view too big for one stays unproved.
 	const cells = 2 * (events.length + lives.length) + 2 * lives.reduce((sum, { open }) => sum + open.length + 1, 0);
-	if (cells > MOST_BOX) return false;
+	if (cells > MOST_BOX) return;
 
 	// What is still open: the first and the last time that each event and then each purchase can have, and the
 	// fewest and the most unseen days that each snapshot can have had before each gap where it can have more.
@@ -255,7 +257,7 @@ export function fitsTimeline({ complete, as_of, runs, storage, snapshots }: Omit
 	for (const from of events.keys()) {
 		if (from && !room[from]) continue;
 		for (let to = from, days = 0; to < events.length && days * DAY < latest[to] - soonest[from]; days += room[++to] ?? 0) {
-			if (++steps > MOST_STEPS || spans.length * 4 > MOST_CELLS) return false;
+			if (++steps > MOST_STEPS || spans.length * 4 > MOST_CELLS) return;
 			if ((to + 1 === events.length || room[to + 1]) && (days + 1) * DAY <= latest[to] - soonest[from]) spans.push({ from, to, days });
 		}
 	}
@@ -265,7 +267,7 @@ export function fitsTimeline({ complete, as_of, runs, storage, snapshots }: Omit
 	for (const { bought, last, at, spans: within } of lives) {
 		for (let s = below(starts, bought + 1); s < spans.length && spans[s].from <= last; s++) {
 			const { from, to, days } = spans[s];
-			if (++steps > MOST_STEPS || ++held * 5 > MOST_CELLS) return false;
+			if (++steps > MOST_STEPS || ++held * 5 > MOST_CELLS) return;
 			if (to > last) continue;
 			const start = at(from), length = days + at(to).shown - start.shown + 2 - start.renews;
 			within.push({ from, to, key: start.key, shown: start.shown, longest: length * DAY - 1 });
@@ -483,7 +485,7 @@ export function fitsTimeline({ complete, as_of, runs, storage, snapshots }: Omit
 	}
 	// A search can spend long on a choice that doesn't matter. So stop it early and start again with other cuts.
 	// Tries get budgets in the Luby order 1 1 2 1 1 2 4 ..., in units of MOST_STEPS / 64, until the work runs out.
-	// An unfinished search proves nothing, so running out ends as a contradiction does.
+	// An unfinished search proves nothing either way.
 	const luby = (i: number): number => {
 		let k = 1;
 		while ((1 << k) - 1 < i) k++;
@@ -494,7 +496,6 @@ export function fitsTimeline({ complete, as_of, runs, storage, snapshots }: Omit
 		const fits = search(attempt, most < MOST_STEPS ? most : MOST_STEPS);
 		if (fits !== undefined) return fits;
 	}
-	return false;
 }
 
 // Core embeds rc.4 histories in a compact JSON envelope. Reject lossy numbers and duplicate
@@ -563,9 +564,10 @@ export async function computerView(text: string, account: string, role: 'owner' 
 	const as_of = instant(data.as_of);
 	const active = count(data.active);
 	const retry_at = data.retry_at === null ? null : instant(data.retry_at);
-	requireAgreement({ complete: role === 'owner', as_of, active, retry_at, runs, storage, snapshots });
-	return {
-		account, as_of,
+	const complete = role === 'owner';
+	const fits = requireAgreement({ complete, as_of, active, retry_at, runs, storage, snapshots });
+	const view = {
+		account, as_of, limited: false as const,
 		balance: {
 			spendable: amount(balance.spendable), held: amount(balance.held),
 			monthly: role === 'owner' ? amount(balance.monthly) : null,
@@ -579,4 +581,9 @@ export async function computerView(text: string, account: string, role: 'owner' 
 		snapshot_fee: amount(data.snapshot_fee), extra_day: amount(data.extra_day),
 		blocked: flag(data.blocked), runs, storage, snapshots
 	};
+	if (fits) return view;
+	// The search ran out on a long or crowded history and found no contradiction. If the jobs alone fit, Core's running
+	// jobs keep their Stop, which Core alone carries out. Nothing with an amount is shown, and nothing is confirmed.
+	requireValid(fits === undefined && fitsTimeline({ complete, as_of, runs, storage: [], snapshots: [] }));
+	return { account, as_of, limited: true as const, runs: runs.filter(r => r.state === 'running').map(({ id, size, start, expires }) => ({ id, size, start, expires })) };
 }

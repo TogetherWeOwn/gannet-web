@@ -98,6 +98,7 @@ for (const kind of ['start', 'snapshot_day'] as const) {
 		});
 		assert.deepEqual(await read(rows), rows);
 		const view = await computers(rows, fee, storage);
+		assert(!view.limited);
 		assert.equal((storage ? view.storage : view.runs)[0].status, 'corrected');
 		await assert.rejects(computers(rows, zero, storage));
 		rows[1].computer_fee[kind] = '0.200000000000';
@@ -124,6 +125,7 @@ test('no fee on included runtime or a pending hold, even when a start fee is res
 	const data = fixtureView('waiting', true);
 	data.runs[0].fee = '0.080000000000';
 	const view = await computerView(JSON.stringify(data), data.account);
+	assert(!view.limited);
 	assert.deepEqual(view.runs.map(r => r.status), ['pending', 'settled', 'settled']);
 	for (const run of data.runs) {
 		const rows = parseReceipts(JSON.stringify(run.receipts));

@@ -81,7 +81,7 @@ async function call(env: Binding, access: Access, input?: Command) {
 	return null;
 }
 
-type View = Awaited<ReturnType<typeof computerView>>;
+type View = Extract<Awaited<ReturnType<typeof computerView>>, { limited: false }>;
 
 const keptUntil = (stop: number | null) => stop === null ? undefined : stop + DAY;
 
@@ -106,7 +106,7 @@ function confirms(view: View, { request, action }: Command, complete: boolean): 
 	const refused = run?.state === 'refused' && !run.receipts.some(r => r.status === 'pending');
 	const takenBy = action.op === 'resume' && run && !refused ? opened(run) : undefined;
 	const runs = view.runs.map(r => r === run ? { ...r, began } : r === source ? { ...r, takenBy } : r);
-	const fits = (sequence: number, use?: Use) => fitsTimeline({ ...view, runs, complete }, { sequence, ...use });
+	const fits = (sequence: number, use?: Use) => fitsTimeline({ ...view, runs, complete }, { sequence, ...use }) === true;
 	const started = (size: MachineSize, max_fee: Amount, use?: Use) =>
 		run !== undefined && run.size === size && atMost(run.fee, max_fee)
 		&& (run.start ?? began) === began && fits(opened(run), use);
@@ -170,7 +170,7 @@ export async function computers(platform: unknown, access: Access, input?: Comma
 		if (response.status !== 200) return { state: 'unknown' } as const;
 		const text = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(await response.arrayBuffer());
 		const view = await computerView(text, core, access.role, fixture ? undefined : access.user.id);
-		if (input && !confirms(view, input, access.role === 'owner')) return { state: 'unknown' } as const;
+		if (input && (view.limited || !confirms(view, input, access.role === 'owner'))) return { state: 'unknown' } as const;
 		return { state: 'ready', view, fixture } as const;
 	} catch {
 		return { state: 'unknown' } as const;

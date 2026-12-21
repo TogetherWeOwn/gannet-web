@@ -6,7 +6,8 @@
 	import type { PageProps } from './$types';
 
 	let { data, form }: PageProps = $props();
-	const view = $derived(data.view);
+	const view = $derived(data.view?.limited ? null : data.view);
+	const limited = $derived(data.view?.limited ? data.view : null);
 	const available = $derived(view && !view.blocked && view.active < view.limit);
 	const next = $derived(available ? view?.next_fee : null);
 	const date = (seconds: number) => new Date(seconds * 1000).toISOString().replace('T', ' ').replace('.000Z', ' UTC');
@@ -18,7 +19,23 @@
 
 <h1>Managed computers</h1>
 {#if form?.message}<p role="alert" class="panel alert">{form.message}</p>{/if}
-{#if !view}
+{#if limited}
+	<p>Last checked {date(limited.as_of)}. <a href="/account/computers" data-sveltekit-reload>Refresh status</a></p>
+	<p class="panel alert" role="status">Some records in this account's history could not be verified, so balances, fees,
+		snapshots and other jobs are hidden. You can still stop a job that Core reports as running.</p>
+	<h2>Running jobs</h2>
+	{#each limited.runs as run}
+		<section class="panel" aria-label={'Job ' + run.id}>
+			<h3>{MACHINE_SIZE[run.size]} · {job.running}</h3>
+			<p>Request <code>{run.id}</code></p>
+			{#if run.start !== null}<p>Allocated {date(run.start)}.</p>{/if}
+			<p>Stop requested at expiry, {date(run.expires)}.</p>
+			{@render action('stop', 'Stop', run.id)}
+		</section>
+	{:else}
+		<p>Core reports no running jobs.</p>
+	{/each}
+{:else if !view}
 	<p class="panel" role="status">
 		{#if data.state === 'unavailable'}
 			No isolated computer service is connected for this account.

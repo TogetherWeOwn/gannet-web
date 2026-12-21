@@ -54,6 +54,7 @@ test('computer reads and writes never follow a redirect with the machine key', a
 test('withhold the entire view on cross-account, stale, duplicate, incomplete or damaged data', async () => {
 	const text = JSON.stringify(fixtureView('job', true));
 	const member = await computerView(text, core, 'member');
+	assert(!member.limited);
 	assert.equal(member.balance.wallet, null);
 	assert.equal(member.balance.monthly, null);
 	assert.equal(member.runs[0].receipts[1].amount, '0.100000000000');
@@ -753,6 +754,7 @@ test('fees compare by value, so padding the contract allows is not damage', asyn
 	const view = fixtureView();
 	const padded = { ...view, runs: view.runs.map(r => ({ ...r, fee: '00' + r.fee })) };
 	const result = await computerView(JSON.stringify(padded), core);
+	assert(!result.limited);
 	assert.deepEqual(result.runs.map(r => r.fee), ['000.000000000000', '000.000000000000']);
 	const { start, snapshot_day } = JSON.parse(readFileSync(new URL('./support/paid-computers.json', import.meta.url), 'utf8'));
 	const reply = (startFee: string, dayFee: string) => computerView(JSON.stringify({
@@ -817,6 +819,7 @@ test('the paired Core lost-stop history reconciles once at the supplier timestam
 			runs: [{ ...fixture.runs[0], state: pending ? 'pending' : 'kept', start: 4, stop: pending ? null : 40, expires: 3604, receipts: history }]
 		};
 		const result = await computerView(JSON.stringify(reply), 'acct_lost');
+		assert(!result.limited);
 		assert.equal(result.balance.spendable, pending ? '20.900000000000' : '20.999000000000');
 		assert.equal(result.runs[0].receipts.at(-1)?.amount, pending ? '0.100000000000' : '0.001000000000');
 	}
@@ -910,8 +913,9 @@ test('a long history keeps its balance, its running job and Stop, before and aft
 		assert.deepEqual(await browse(paidWhileRunning(n), { ...buy({ source: 'one' }), request: 'disk' + n }), { balance: true, status: 303, request: false, sends: 1 });
 		assert.deepEqual(await browse(paidWhileRunning(n, { stopped: true }), stop), { balance: true, status: 303, request: false, sends: 1 });
 		for (const role of ['owner', 'member'] as const) {
-			const { runs } = await computerView(JSON.stringify(paidWhileRunning(n)), core, role);
-			assert.equal(runs.find(r => r.state === 'running')?.id, 'one', `${n} ${role}`);
+			const view = await computerView(JSON.stringify(paidWhileRunning(n)), core, role);
+			assert(!view.limited);
+			assert.equal(view.runs.find(r => r.state === 'running')?.id, 'one', `${n} ${role}`);
 			for (const deleted of [false, true]) for (const view of orders(paidWhileRunning(n, { deleted }))) {
 				assert.equal(await act(undefined, view, role), 'ready', `${n} ${role} ${deleted}`);
 			}
