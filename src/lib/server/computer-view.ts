@@ -399,11 +399,11 @@ export function fitsTimeline({ complete, as_of, runs, storage, snapshots }: Omit
 		const plan = least.map(counts => counts.map(() => 0));
 		steps += cells;
 		for (const gap of gaps.toReversed()) {
-			steps += days.length;
+			if ((steps += days.length) > budget) return;
 			let taken = 0;
 			for (const day of days.filter(d => d.to >= gap)) {
 				if (++taken > open(gap)) break;
-				steps += days.length;
+				if ((steps += days.length) > budget) return;
 				plan[day.life][below(lives[day.life].open, gap) + 1]++;
 				days.splice(days.indexOf(day), 1);
 			}
@@ -414,8 +414,9 @@ export function fitsTimeline({ complete, as_of, runs, storage, snapshots }: Omit
 	}
 
 	// With these unseen days, every time is bounded only by another one or by a fixed one. So give each thing its
-	// earliest time. If nothing is too late, that is a whole history. Otherwise return what it took to get there.
-	function date({ low, high }: Box, plan: number[][]): Cut[] | undefined {
+	// earliest time. If nothing is too late, that is a whole history. Otherwise return what it took to get there, or
+	// null if the budget ran out first.
+	function date({ low, high }: Box, plan: number[][]): Cut[] | null | undefined {
 		type Reason = { to: number; from: number; by: number; cuts: Cut[] };
 		const times = [...low], reasons: Reason[] = [], why: (Reason | undefined)[] = [];
 		const limits: { at: number; time: number; cuts: Cut[] }[] = high.map((time, at) => ({ at, time, cuts: [] }));
@@ -462,7 +463,7 @@ export function fitsTimeline({ complete, as_of, runs, storage, snapshots }: Omit
 			return cuts;
 		};
 		for (let round = 0, moved = -1; ; round++, moved = -1) {
-			steps += reasons.length + limits.length;
+			if ((steps += reasons.length + limits.length) > budget) return null;
 			for (const reason of reasons) {
 				const { to, from, by } = reason;
 				if (times[from] + by <= times[to]) continue;
@@ -494,7 +495,9 @@ export function fitsTimeline({ complete, as_of, runs, storage, snapshots }: Omit
 			// A box cut short proves nothing.
 			if (steps > most) return;
 			if (!plan) continue;
-			const cuts = date(box, plan)?.filter(({ life, key, count }) => box.least[life][key] < count && count <= box.most[life][key]);
+			const dated = date(box, plan);
+			if (dated === null) return;
+			const cuts = dated?.filter(({ life, key, count }) => box.least[life][key] < count && count <= box.most[life][key]);
 			if (!cuts) return true;
 			if (!cuts.length) continue;
 			// The first search takes the first cut. Later ones pick cuts by a seeded draw, so one bad
