@@ -885,6 +885,47 @@ test('one history gives one answer in every row order: a crowded month with no r
 		assert.deepEqual(await browse(view, renew), { balance: false, status: 503, request: true, sends: 1 });
 	}
 });
+// The reviewer's history: paid snapshots of one day each, bought one after another while a machine runs. An owner
+// sees every record. A member sees every number between the first and the last. Extra days on the last snapshot
+// fit only if others renewed it unseen after the last record.
+const paidWhileRunning = (n: number, { deleted = false, stopped = false, extra = 0 } = {}) => {
+	// Long histories buy faster from a bigger wallet, so the machine still runs and the wallet stays positive.
+	const [step, top] = n > 300 ? [3, 1990 + 8 * n] : [10, 1990], end = now + n * step;
+	const cash = (cents: number) => (cents / 100).toFixed(12);
+	const balance = (bought: number, held = 10) => ({ monthly: cash(0), wallet: cash(top - 8 * bought), held: cash(held), spendable: cash(top - 8 * bought) });
+	const view = fixtureView('one', stopped);
+	const machine = { ...view.runs[0], receipts: view.runs[0].receipts.map((r, i) => ({ ...r, sequence: i ? 10 + 2 * n : 9, recorded_at_ms: (i ? end + 2 : now) * 1000, balance: balance(i && n) })) };
+	const storage = Array.from({ length: n }, (_, i) => {
+		const paid = day('disk' + (i + 1), 'disk' + (i + 1), 'default', 10 + 2 * i);
+		return { ...paid, receipts: paid.receipts.map((r: any, j: number) => ({ ...r, recorded_at_ms: (now + step * (i + 1)) * 1000, balance: balance(i + 1, j ? 10 : 18) })) };
+	});
+	const last = { ...snapshot, id: 'disk' + n, paid: true, expires: end + DAY + extra };
+	return {
+		...view, as_of: end + (stopped ? 3 : 1), saved_slots: 1, snapshot_fee: price, balance: balance(n), runs: [machine], storage,
+		snapshots: [{ ...snapshot, name: 'included' }, ...(deleted ? [] : [last])]
+	};
+};
+test('a long history keeps its balance, its running job and Stop, before and after a deletion', async () => {
+	for (const n of [203, 204, 1000]) {
+		assert.deepEqual(await browse(paidWhileRunning(n), { ...buy({ source: 'one' }), request: 'disk' + n }), { balance: true, status: 303, request: false, sends: 1 });
+		assert.deepEqual(await browse(paidWhileRunning(n, { stopped: true }), stop), { balance: true, status: 303, request: false, sends: 1 });
+		for (const role of ['owner', 'member'] as const) {
+			const { runs } = await computerView(JSON.stringify(paidWhileRunning(n)), core, role);
+			assert.equal(runs.find(r => r.state === 'running')?.id, 'one', `${n} ${role}`);
+			for (const deleted of [false, true]) for (const view of orders(paidWhileRunning(n, { deleted }))) {
+				assert.equal(await act(undefined, view, role), 'ready', `${n} ${role} ${deleted}`);
+			}
+		}
+	}
+});
+// A day more than an owner saw can only be the member's unseen renewal. Two more can't fit before the reply.
+test('a long history is still withheld when its days can\'t fit', async () => {
+	for (const n of [204, 1000]) {
+		assert.equal(await act(undefined, paidWhileRunning(n, { extra: DAY }), 'owner'), 'unknown');
+		assert.equal(await act(undefined, paidWhileRunning(n, { extra: DAY }), 'member'), 'ready');
+		for (const role of ['owner', 'member'] as const) assert.equal(await act(undefined, paidWhileRunning(n, { extra: 2 * DAY }), role), 'unknown');
+	}
+});
 // Two fewer before 98 is a month the search can neither fit nor rule out in its budget, so it is unproved.
 test('one history gives one answer in every row order: a crowded month the search can\'t settle', async () => {
 	const renew = { ...extend({ source: 'd63' }), request: 'd108' } as Command;
