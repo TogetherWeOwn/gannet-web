@@ -210,6 +210,7 @@ test('a page lists open jobs in ID order after the job that it was asked for', a
 	assert.equal(await state(page(one), '?after=one'), 'unknown', 'the job before the page');
 	assert.equal(await state(page(one), '?after=two'), 'unknown', 'a job from an earlier page');
 	assert.equal(await state(() => body(JSON.stringify(settled))), 'unknown', 'a job that has ended');
+	assert.equal(await state(() => body(JSON.stringify({ ...running, active: 9, runs: [], next: 'two' })), '?after=two'), 'unknown', 'the same page again');
 });
 
 test('jobs confirm only the Stop of a job they show, never another command', async () => {
