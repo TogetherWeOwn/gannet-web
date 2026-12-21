@@ -103,10 +103,11 @@ test('a lost stop is confirmed as pending and stays listed as pending', async ()
 });
 
 test('more jobs than one reply holds are read page by page', async () => {
-	const { read } = await browse(() => body(JSON.stringify({ ...running, next: 'one' })));
+	const { read } = await browse(() => body(JSON.stringify({ ...running, active: 2, next: 'one' })));
 	assert.equal(read.view.next, 'one');
-	const { sent } = await browse(() => body(JSON.stringify(running)), undefined, '?after=one');
-	assert.equal(sent[0].url, `https://gateway.internal/v1/computers?max_bytes=${MOST_BYTES}&after=one`);
+	const following = await browse(() => body(JSON.stringify(running)), undefined, '?after=before-one');
+	assert.deepEqual([following.read.state, following.read.view?.runs.length], ['ready', 1]);
+	assert.equal(following.sent[0].url, `https://gateway.internal/v1/computers?max_bytes=${MOST_BYTES}&after=before-one`);
 	const forged = await browse(() => body(JSON.stringify(running)), undefined, '?after=' + encodeURIComponent('one&max_bytes=9'));
 	assert.deepEqual([forged.read.state, forged.sent.length], ['unknown', 0]);
 });
@@ -150,7 +151,8 @@ test('a contradiction in the jobs withholds them all', async () => {
 		'an unknown contract': change({ contract: 'gannet.computers.jobs.v2' }),
 		'a pending job while Core sells': change({ blocked: false }),
 		'fewer active jobs than listed': change({ active: 0 }),
-		'a next page after another job': change({ next: 'two' }),
+		'a next page after another job': change({ active: 3, next: 'two' }),
+		'a next page with no other active job': change({ next: 'one' }),
 		'a next page after no job': JSON.stringify({ ...lost, runs: [], next: 'one' }),
 		'no word on a next page': change({ next: undefined }),
 		'a balance that is not a count': change({ active: '1' }),
@@ -166,6 +168,48 @@ test('a contradiction in the jobs withholds them all', async () => {
 		'a repeated key': change({}).replace('"active":', '"active":7,"active":'),
 		'other bytes than Core writes': change({}) + ' '
 	})) await refused(() => body(text), why);
+});
+
+test('a flag that is not a boolean withholds the jobs and confirms nothing', async () => {
+	const target: Command = { request: 'end', action: { op: 'stop', source: 'machine2' } };
+	const asked: [object, Command | undefined][] = [[lost, stop], [settled, target], [running, undefined], [lost, undefined]];
+	for (const blocked of ['false', 'true', '', 0, 1, null, [], [false], {}, undefined]) {
+		const why = 'blocked is ' + JSON.stringify(blocked);
+		for (const [view, command] of asked) {
+			const { read, status, sent } = await browse(() => body(JSON.stringify({ ...view, blocked })), command);
+			assert.deepEqual([read?.state ?? status, sent.length], [command ? 503 : 'unknown', 1], why);
+		}
+	}
+	// The same flag in a whole view.
+	const { status } = await browse(() => body(JSON.stringify({ ...fixtureView('one', true), user: users.ana, blocked: 'false' })), stop);
+	assert.equal(status, 503);
+});
+
+test('a Stop is confirmed only by a reply with that one job and no next page', async () => {
+	const target: Command = { request: 'end', action: { op: 'stop', source: 'machine2' } };
+	const one = running.runs[0];
+	for (const [why, view, input] of [
+		['a next page after the stopped job', { ...settled, active: 9, next: 'machine2' }, target],
+		['a next page after the pending job', { ...lost, active: 9, next: 'one' }, stop],
+		['another job beside the stopped one', { ...settled, active: 9, runs: [...settled.runs, one] }, target],
+		['another job beside the pending one', { ...lost, active: 9, runs: [settled.runs[0], ...lost.runs] }, stop]
+	] as [string, object, Command][]) {
+		const { status, message, sent } = await browse(() => body(JSON.stringify(view)), input);
+		assert.deepEqual([status, sent.length], [503, 1], why);
+		assert.match(message!, /No confirmation for request end/);
+	}
+});
+
+test('a page lists open jobs in ID order after the job that it was asked for', async () => {
+	const { runs: [one] } = running;
+	const renamed = (id: string, by: number) => ({ ...one, id, receipts: one.receipts.map((r: any) => ({ ...r, request: id, event: id, sequence: r.sequence + by })) });
+	const page = (...runs: object[]) => () => body(JSON.stringify({ ...running, active: 9, runs }));
+	const state = async (reply: () => Response, search = '') => (await browse(reply, undefined, search)).read.state;
+	assert.equal(await state(page(one, renamed('two', 50))), 'ready');
+	assert.equal(await state(page(renamed('two', 50), one)), 'unknown', 'out of order');
+	assert.equal(await state(page(one), '?after=one'), 'unknown', 'the job before the page');
+	assert.equal(await state(page(one), '?after=two'), 'unknown', 'a job from an earlier page');
+	assert.equal(await state(() => body(JSON.stringify(settled))), 'unknown', 'a job that has ended');
 });
 
 test('jobs confirm only the Stop of a job they show, never another command', async () => {
