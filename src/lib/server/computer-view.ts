@@ -530,10 +530,9 @@ export function fitsTimeline({ complete, as_of, runs, storage, snapshots }: Omit
 // keys before re-encoding each history for the generated client's ordering and identity checks.
 export async function computerView(text: string, account: string, role: 'owner' | 'member' = 'owner', expectedUser?: string) {
 	const data = object(JSON.parse(text));
-	requireValid(JSON.stringify(data) === text && data.contract === 'gannet.computers.v1' && data.account === account);
+	const short = data.contract === 'gannet.computers.jobs.v1';
+	requireValid(JSON.stringify(data) === text && (short || data.contract === 'gannet.computers.v1') && data.account === account);
 	if (expectedUser !== undefined) requireValid(data.user === expectedUser);
-	const balance = object(data.balance);
-	const starts = object(data.starts);
 	const seen = new Set<string>();
 	async function history(row: Record<string, unknown>, machine?: MachineSize) {
 		const id = identifier(row.id);
@@ -583,14 +582,23 @@ export async function computerView(text: string, account: string, role: 'owner' 
 			stop: row.stop === null ? null : instant(row.stop)
 		} as const;
 	}));
+	const as_of = instant(data.as_of);
+	const active = count(data.active);
+	if (short) {
+		// Core sends only jobs when the whole view is larger than Web reads. An owner doesn't see the other records
+		// then either, so the numbers between these jobs may belong to anything.
+		requireValid(requireAgreement({ complete: false, as_of, active, retry_at: null, runs, storage: [], snapshots: [] }));
+		requireValid(data.next === null || data.next === runs[runs.length - 1]?.id);
+		return { account, as_of, limited: 'jobs' as const, runs, next: data.next === null ? null : identifier(data.next) };
+	}
+	const balance = object(data.balance);
+	const starts = object(data.starts);
 	const storage = await Promise.all(rows(data.storage).map(async row => ({
 		...await history(row), snapshot: identifier(row.snapshot)
 	})));
 	const snapshots = rows(data.snapshots).map(row => ({
 		id: identifier(row.id), name: identifier(row.name), size: size(row.size), expires: instant(row.expires), paid: flag(row.paid)
 	}));
-	const as_of = instant(data.as_of);
-	const active = count(data.active);
 	const retry_at = data.retry_at === null ? null : instant(data.retry_at);
 	const complete = role === 'owner';
 	const fits = requireAgreement({ complete, as_of, active, retry_at, runs, storage, snapshots });

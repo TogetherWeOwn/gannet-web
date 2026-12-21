@@ -61,11 +61,16 @@ function credential(text: string, { account, user }: Access): string {
 	return key;
 }
 
-async function call(env: Binding, access: Access, input?: Command) {
+// The largest reply Web reads. Core takes 60 MB to build one, and Web can check four at once in a 64 MB heap. Each
+// is about half of a Worker's memory.
+const MOST_BYTES = 4 * 1024 * 1024;
+
+async function call(env: Binding, access: Access, input?: Command, after?: string | null) {
 	const { GATEWAY: service, GANNET_COMPUTER_KEYS: keys } = env;
 	if (service && keys) {
 		const key = credential(keys, access);
-		const response = await service.fetch(new Request('https://gateway.internal/v1/computers', {
+		const page = after ? '&after=' + identifier(after) : '';
+		const response = await service.fetch(new Request(`https://gateway.internal/v1/computers?max_bytes=${MOST_BYTES}${page}`, {
 			method: input ? 'POST' : 'GET',
 			headers: { authorization: `Bearer ${key}`, 'content-type': 'application/json' },
 			body: input ? JSON.stringify({ ...input, expected_user: access.user.id }) : undefined,
@@ -81,7 +86,18 @@ async function call(env: Binding, access: Access, input?: Command) {
 	return null;
 }
 
-type View = Extract<Awaited<ReturnType<typeof computerView>>, { limited: false }>;
+// An older Core ignores the limit in the request, so count here too. Leaving the loop cancels the rest of the body.
+async function read(response: Response) {
+	const decoder = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
+	let text = '', bytes = 0;
+	for await (const chunk of response.body ?? []) {
+		if ((bytes += chunk.byteLength) > MOST_BYTES) throw new Error('Reply too large');
+		text += decoder.decode(chunk, { stream: true });
+	}
+	return text + decoder.decode();
+}
+
+type Records = Pick<Extract<Awaited<ReturnType<typeof computerView>>, { limited: false }>, 'as_of' | 'runs' | 'storage' | 'snapshots'>;
 
 const keptUntil = (stop: number | null) => stop === null ? undefined : stop + DAY;
 
@@ -90,7 +106,7 @@ const keptUntil = (stop: number | null) => stop === null ? undefined : stop + DA
 // check every term the customer set. The source may since have been removed or expired. Check from its
 // history that it was usable then, not that it is now. computerView has checked the records alone. Here
 // one timeline must fit the records and the command together.
-function confirms(view: View, { request, action }: Command, complete: boolean): boolean {
+function confirms(view: Records, { request, action }: Command, complete: boolean): boolean {
 	const { snapshots, storage } = view;
 	const run = view.runs.find(r => r.id === request);
 	const day = storage.find(d => d.id === request);
@@ -159,17 +175,22 @@ function confirms(view: View, { request, action }: Command, complete: boolean): 
 	}
 }
 
-export async function computers(platform: unknown, access: Access, input?: Command) {
+export async function computers(platform: unknown, access: Access, input?: Command, after?: string | null) {
 	const core = access.account.core;
 	if (!core) return { state: 'unavailable' } as const;
 	try {
-		const result = await call((platform as { env?: Binding } | undefined)?.env ?? {}, access, input);
+		const result = await call((platform as { env?: Binding } | undefined)?.env ?? {}, access, input, after);
 		if (!result) return { state: 'unavailable' } as const;
 		const { response, fixture } = result;
 		if (response.status >= 400 && response.status < 500) return { state: 'refused', status: response.status } as const;
 		if (response.status !== 200) return { state: 'unknown' } as const;
-		const text = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(await response.arrayBuffer());
-		const view = await computerView(text, core, access.role, fixture ? undefined : access.user.id);
+		const view = await computerView(await read(response), core, access.role, fixture ? undefined : access.user.id);
+		if (view.limited === 'jobs') {
+			// Core left out its other records, so this can confirm only a Stop. The job that it ended proves it.
+			if (input && !(input.action.op === 'stop' && confirms({ ...view, storage: [], snapshots: [] }, input, false))) return { state: 'unknown' } as const;
+			const runs = view.runs.map(({ id, size, state, start, expires }) => ({ id, size, state, start, expires }));
+			return { state: 'ready', view: { ...view, runs }, fixture } as const;
+		}
 		if (input && (view.limited || !confirms(view, input, access.role === 'owner'))) return { state: 'unknown' } as const;
 		return { state: 'ready', view, fixture } as const;
 	} catch {
