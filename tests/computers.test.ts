@@ -1,6 +1,9 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { readFileSync } from 'node:fs';
+import { spawnSync } from 'node:child_process';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { test } from 'node:test';
 import { computerView, fitsTimeline } from '../src/lib/server/computer-view.ts';
 import { command, computers, intent, type Command } from '../src/lib/server/computers.ts';
@@ -893,7 +896,7 @@ test('one history gives one answer in every row order: a crowded month with no r
 // fit only if others renewed it unseen after the last record.
 const paidWhileRunning = (n: number, { deleted = false, stopped = false, extra = 0 } = {}) => {
 	// Long histories buy faster from a bigger wallet, so the machine still runs and the wallet stays positive.
-	const [step, top] = n > 300 ? [3, 1990 + 8 * n] : [10, 1990], end = now + n * step;
+	const [step, top] = n > 300 ? [n > 1000 ? 2 : 3, 1990 + 8 * n] : [10, 1990], end = now + n * step;
 	const cash = (cents: number) => (cents / 100).toFixed(12);
 	const balance = (bought: number, held = 10) => ({ monthly: cash(0), wallet: cash(top - 8 * bought), held: cash(held), spendable: cash(top - 8 * bought) });
 	const view = fixtureView('one', stopped);
@@ -971,4 +974,28 @@ test('one history gives one answer in every row order: a crowded month the searc
 test('a search that gets stuck starts again and still fits a valid history', () => {
 	const history = JSON.parse(readFileSync(new URL('./support/restart-history.json', import.meta.url), 'utf8'));
 	for (const facts of orders(history)) assert.equal(fitsTimeline(facts), true);
+});
+// 1200 snapshots between gaps are far more than one search can track for a member. A Worker has a small heap, so
+// Web must find that out before it builds anything that grows with the gaps. Then the running job keeps its Stop.
+test('a history too big to check keeps its running job and Stop in a 64 MB heap', async () => {
+	const dir = mkdtempSync(join(tmpdir(), 'gannet-view-'));
+	const file = join(dir, 'view.json');
+	writeFileSync(file, JSON.stringify(crowdedGaps(1200)));
+	const read = `import { readFileSync } from 'node:fs';
+		const { computerView } = await import(${JSON.stringify(new URL('../src/lib/server/computer-view.ts', import.meta.url).href)});
+		const text = readFileSync(${JSON.stringify(file)}, 'utf8');
+		for (const role of ['owner', 'member']) {
+			const view = await computerView(text, ${JSON.stringify(core)}, role);
+			const running = view.runs.filter(r => view.limited || r.state === 'running');
+			console.log(JSON.stringify({ role, limited: view.limited, balance: !!view.balance, running: view.limited ? running : running.map(r => r.id) }));
+		}`;
+	// No core file if the heap runs out.
+	const child = spawnSync('/bin/sh', ['-c', 'ulimit -c 0 && exec "$0" "$@"', process.execPath, '--max-old-space-size=64', '--input-type=module', '-e', read], { encoding: 'utf8' });
+	rmSync(dir, { recursive: true });
+	assert.equal(child.status, 0, child.stderr.slice(-2000));
+	assert.deepEqual(child.stdout.trim().split('\n').map(line => JSON.parse(line)), [
+		{ role: 'owner', limited: false, balance: true, running: ['one'] },
+		{ role: 'member', limited: true, balance: false, running: [{ id: 'one', size: 'default', start: now, expires: now + 3600 }] }
+	]);
+	assert.deepEqual(await browse(crowdedGaps(1200, { stopped: true }), stop), { balance: false, status: 503, request: true, sends: 1 });
 });
