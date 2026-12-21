@@ -69,7 +69,9 @@ A view repeats the whole history and grows without limit. Core needs about 60 MB
 
 Web applies the checks above to these jobs, except those that need a record Core left out. An owner's view counts as incomplete here too. The page lists the jobs with their state and time limit, a Stop button for each running one and a link to more jobs. It shows no balance, fee, receipt or snapshot, because Web can't check them against the rest of the history.
 
-A Stop is confirmed under the same rule as in a whole view. Core's reply to it holds the job that it ended, with every receipt. Web can't see in this reply whether the request ID also belongs to another record. Core refuses such an ID. No other command can be confirmed, so it ends with the request ID and no retry.
+A page counts only if its jobs are open, in ID order and after the job that Web asked for. It can offer more jobs only after its last one, and only if Core counts more open jobs than it lists. In both contracts `blocked` must be a boolean. If any of this is wrong, Web hides the whole reply.
+
+A Stop is confirmed under the same rule as in a whole view. Core's reply to every Stop holds the one job that it ended, with every receipt. A reply with another job, no job or a next page confirms nothing. Web can't see in this reply whether the request ID also belongs to another record. Core refuses such an ID. No other command can be confirmed, so it ends with the request ID and no retry.
 
 Web counts the bytes as they arrive. It cancels a reply above 4 MiB before it parses any of it, and hides everything. That happens with a Core that doesn't know `max_bytes` yet, and it hides Stop as well. So deploy Core first, and roll Web back first.
 

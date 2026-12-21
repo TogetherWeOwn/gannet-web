@@ -184,7 +184,8 @@ export async function computers(platform: unknown, access: Access, input?: Comma
 		const { response, fixture } = result;
 		if (response.status >= 400 && response.status < 500) return { state: 'refused', status: response.status } as const;
 		if (response.status !== 200) return { state: 'unknown' } as const;
-		const view = await computerView(await read(response), core, access.role, fixture ? undefined : access.user.id);
+		const stop = input?.action.op === 'stop' ? input.action.source : undefined;
+		const view = await computerView(await read(response), core, access.role, fixture ? undefined : access.user.id, { stop, after });
 		if (view.limited === 'jobs') {
 			// Core left out its other records, so this can confirm only a Stop. The job that it ended proves it.
 			if (input && !(input.action.op === 'stop' && confirms({ ...view, storage: [], snapshots: [] }, input, false))) return { state: 'unknown' } as const;

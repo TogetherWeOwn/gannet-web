@@ -528,11 +528,14 @@ export function fitsTimeline({ complete, as_of, runs, storage, snapshots }: Omit
 
 // Core embeds rc.4 histories in a compact JSON envelope. Reject lossy numbers and duplicate
 // keys before re-encoding each history for the generated client's ordering and identity checks.
-export async function computerView(text: string, account: string, role: 'owner' | 'member' = 'owner', expectedUser?: string) {
+// `asked` is the job that a Stop named, or the job before the page that Web asked for. Only a jobs reply needs it.
+export async function computerView(text: string, account: string, role: 'owner' | 'member' = 'owner', expectedUser?: string,
+	asked: { stop?: string; after?: string | null } = {}) {
 	const data = object(JSON.parse(text));
 	const short = data.contract === 'gannet.computers.jobs.v1';
 	requireValid(JSON.stringify(data) === text && (short || data.contract === 'gannet.computers.v1') && data.account === account);
 	if (expectedUser !== undefined) requireValid(data.user === expectedUser);
+	const blocked = flag(data.blocked);
 	const seen = new Set<string>();
 	async function history(row: Record<string, unknown>, machine?: MachineSize) {
 		const id = identifier(row.id);
@@ -572,7 +575,7 @@ export async function computerView(text: string, account: string, role: 'owner' 
 		const state: RunState = runState(row.state);
 		const machine = size(row.size);
 		const result = await history(row, machine);
-		if (state === 'pending') requireValid(data.blocked && result.status === 'pending');
+		if (state === 'pending') requireValid(blocked && result.status === 'pending');
 		if (state === 'running') requireValid(result.status === 'held');
 		if (state === 'refused') requireValid(result.status === 'released' || result.status === 'denied');
 		if (state === 'kept' || state === 'removed') requireValid(result.status === 'settled' || result.status === 'corrected');
@@ -588,8 +591,20 @@ export async function computerView(text: string, account: string, role: 'owner' 
 		// Core sends only jobs when the whole view is larger than Web reads. An owner doesn't see the other records
 		// then either, so the numbers between these jobs may belong to anything.
 		requireValid(requireAgreement({ complete: false, as_of, active, retry_at: null, runs, storage: [], snapshots: [] }));
-		requireValid(data.next === null || data.next === runs[runs.length - 1]?.id);
-		return { account, as_of, limited: 'jobs' as const, runs, next: data.next === null ? null : identifier(data.next) };
+		const next = data.next === null ? null : identifier(data.next);
+		if (asked.stop !== undefined) {
+			// Core answers a Stop with the one job that it named.
+			requireValid(runs.length === 1 && runs[0].id === asked.stop && next === null);
+		} else {
+			// A page lists open jobs in ID order after the one that Web named. More can follow only its last job.
+			let before = asked.after ?? '';
+			for (const { id, state } of runs) {
+				requireValid(id > before && (state === 'running' || state === 'pending'));
+				before = id;
+			}
+			requireValid(next === null || (runs.length > 0 && next === before && active > runs.length));
+		}
+		return { account, as_of, limited: 'jobs' as const, runs, next };
 	}
 	const balance = object(data.balance);
 	const starts = object(data.starts);
@@ -615,7 +630,7 @@ export async function computerView(text: string, account: string, role: 'owner' 
 		next_fee: data.next_fee === null ? null : amount(data.next_fee),
 		retry_at,
 		snapshot_fee: amount(data.snapshot_fee), extra_day: amount(data.extra_day),
-		blocked: flag(data.blocked), runs, storage, snapshots
+		blocked, runs, storage, snapshots
 	};
 	if (fits) return view;
 	// The search ran out on a long or crowded history and found no contradiction. If the jobs alone fit, Core's running
