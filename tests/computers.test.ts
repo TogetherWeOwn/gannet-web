@@ -975,27 +975,43 @@ test('a search that gets stuck starts again and still fits a valid history', () 
 	const history = JSON.parse(readFileSync(new URL('./support/restart-history.json', import.meta.url), 'utf8'));
 	for (const facts of orders(history)) assert.equal(fitsTimeline(facts), true);
 });
+// Runs a module in a Node with a Worker's 64 MB heap and no core file, and returns the lines it prints.
+const inWorkerHeap = (code: string) => {
+	const view = JSON.stringify(new URL('../src/lib/server/computer-view.ts', import.meta.url).href);
+	const child = spawnSync('/bin/sh', ['-c', 'ulimit -c 0 && exec "$0" "$@"', process.execPath, '--max-old-space-size=64', '--input-type=module', '-e',
+		`import { readFileSync } from 'node:fs';\nconst { computerView, fitsTimeline } = await import(${view});\n${code}`], { encoding: 'utf8' });
+	assert.equal(child.status, 0, child.stderr.slice(-2000));
+	return child.stdout.trim().split('\n').map(line => JSON.parse(line));
+};
 // 1200 snapshots between gaps are far more than one search can track for a member. A Worker has a small heap, so
 // Web must find that out before it builds anything that grows with the gaps. Then the running job keeps its Stop.
 test('a history too big to check keeps its running job and Stop in a 64 MB heap', async () => {
 	const dir = mkdtempSync(join(tmpdir(), 'gannet-view-'));
 	const file = join(dir, 'view.json');
 	writeFileSync(file, JSON.stringify(crowdedGaps(1200)));
-	const read = `import { readFileSync } from 'node:fs';
-		const { computerView } = await import(${JSON.stringify(new URL('../src/lib/server/computer-view.ts', import.meta.url).href)});
-		const text = readFileSync(${JSON.stringify(file)}, 'utf8');
+	const lines = inWorkerHeap(`const text = readFileSync(${JSON.stringify(file)}, 'utf8');
 		for (const role of ['owner', 'member']) {
 			const view = await computerView(text, ${JSON.stringify(core)}, role);
 			const running = view.runs.filter(r => view.limited || r.state === 'running');
 			console.log(JSON.stringify({ role, limited: view.limited, balance: !!view.balance, running: view.limited ? running : running.map(r => r.id) }));
-		}`;
-	// No core file if the heap runs out.
-	const child = spawnSync('/bin/sh', ['-c', 'ulimit -c 0 && exec "$0" "$@"', process.execPath, '--max-old-space-size=64', '--input-type=module', '-e', read], { encoding: 'utf8' });
+		}`);
 	rmSync(dir, { recursive: true });
-	assert.equal(child.status, 0, child.stderr.slice(-2000));
-	assert.deepEqual(child.stdout.trim().split('\n').map(line => JSON.parse(line)), [
+	assert.deepEqual(lines, [
 		{ role: 'owner', limited: false, balance: true, running: ['one'] },
 		{ role: 'member', limited: true, balance: false, running: [{ id: 'one', size: 'default', start: now, expires: now + 3600 }] }
 	]);
 	assert.deepEqual(await browse(crowdedGaps(1200, { stopped: true }), stop), { balance: false, status: 503, request: true, sends: 1 });
+});
+// Other lists that grow before the search: a snapshot renewed thousands of times between others' numbers over
+// fifty years, and sixty snapshots bought before a job ran out and kept for 20000 days. Neither may outgrow the heap.
+test('what the search prepares stays within a 64 MB heap', () => {
+	const lines = inWorkerHeap(`const DAY = 86400, row = (id, snapshot, at) => ({ id, snapshot, size: 'default', receipts: [{ sequence: at, status: 'held' }, { sequence: at + 1, status: 'settled' }] });
+		const renewals = Array.from({ length: 6000 }, (_, i) => row(i ? 'r' + i : 'x', 'x', 1 + 4 * i));
+		console.log(JSON.stringify(String(fitsTimeline({ complete: false, as_of: 50 * 365 * DAY, runs: [], storage: renewals,
+			snapshots: [{ id: 'x', name: 'x', size: 'default', expires: 50 * 365 * DAY + 10, paid: true }] }))));
+		const t = 1000000, kept = Array.from({ length: 60 }, (_, i) => row('s' + i, 's' + i, 2 + 4 * i));
+		const job = { id: 'j', size: 'default', state: 'removed', start: t, stop: t + 100, expires: t + 100, receipts: [{ sequence: 1, status: 'held' }, { sequence: 242, status: 'settled' }] };
+		console.log(JSON.stringify(String(fitsTimeline({ complete: false, as_of: t + 20000 * DAY, runs: [job], storage: kept,
+			snapshots: kept.map(d => ({ id: d.id, name: d.id, size: 'default', expires: t + 20000 * DAY + 10, paid: true })) }))));`);
+	assert.deepEqual(lines, ['undefined', 'undefined']);
 });
