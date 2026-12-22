@@ -48,7 +48,7 @@ test('the paired driver uses the owner form, binds the quote and retries one ref
 		if (requests.length === 1) return Response.json({ ...view, quote });
 		if (requests.length === 2) throw new Error('Dropped acknowledgement');
 		return Response.json({
-			...view, quote: null,
+			...view, quote: null, stock: { ...view.stock, revision: 3 },
 			invoices: [{ key, kind: 'topup', state: 'pending', due: amount, grant: zero, refund: zero, settled: false }]
 		});
 	});

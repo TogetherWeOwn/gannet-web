@@ -72,6 +72,20 @@ test('withhold the entire view on cross-account, stale, duplicate, incomplete or
 	]) await assert.rejects(computerView(damaged, core));
 });
 
+test('an owner reads the amount under review beside a spendable balance of zero, and a member reads the zero alone', async () => {
+	const view = fixtureView(), zero = '0.000000000000', disputed = '200.000000000000';
+	const text = JSON.stringify({ ...view, balance: { ...view.balance, spendable: zero, disputed } });
+	const read = async (role: 'owner' | 'member', reply = text) => {
+		const { spendable, disputed } = (await computerView(reply, core, role)).balance;
+		return { spendable, disputed };
+	};
+	assert.deepEqual(await read('owner'), { spendable: zero, disputed });
+	assert.deepEqual(await read('member'), { spendable: zero, disputed: null });
+	// Core before this field, and every account without a review.
+	assert.equal((await read('owner', JSON.stringify(view))).disputed, null);
+	await assert.rejects(read('owner', text.replace('"200.000000000000"', '200')));
+});
+
 test('unknown job states and mismatched receipts withhold the entire service reply', async () => {
 	for (const state of ['future', 'constructor', '__proto__', null, 2, 'kept', 'removed', 'refused', 'pending']) {
 		const view = fixtureView('active');

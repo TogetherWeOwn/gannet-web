@@ -32,6 +32,10 @@
 	<dl class="facts" class:summary={data.integrated} data-testid="balance">
 		<dt>Spendable</dt>
 		<dd><Money amount={data.balance.spendable} /></dd>
+		{#if data.balance.disputed}
+			<dt>Under review</dt>
+			<dd><Money amount={data.balance.disputed} /> <a href="/account/billing">See Billing</a></dd>
+		{/if}
 		<dt>Held for requests in flight</dt>
 		<dd><Money amount={data.balance.held} /></dd>
 	</dl>

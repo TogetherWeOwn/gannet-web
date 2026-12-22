@@ -1,7 +1,8 @@
 import { openapi } from '@gannet/contract';
 import type { Cookies } from '@sveltejs/kit';
 import { seatsFrom, type Amount } from '../contract.ts';
-import { invoiceKind, invoiceState, type Action, type Purchase } from '../billing.ts';
+import { invoiceKind, invoiceState, type Action, type Attempt, type Purchase } from '../billing.ts';
+import { sameAmount } from '../computer-fee.ts';
 import {
 	createBillingClient, createBillingReader, invalid, parseAmount, parseTier, type BillingBindings
 } from './billing-wire.ts';
@@ -13,6 +14,61 @@ const pattern = new RegExp((openapi.components.schemas.Amount as { pattern: stri
 const money = (value: unknown) => parseAmount(value, pattern);
 const tier = (value: unknown) => parseTier(value, catalog);
 export const readBilling = createBillingReader(catalog, pattern, invoiceKind, invoiceState);
+
+// JSON.parse keeps the last of two members and rounds numbers, and Response.json drops a byte order mark.
+// Only whitespace between tokens may differ from what Rust writes.
+export async function exactJson(response: Response): Promise<unknown> {
+	const text = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(await response.arrayBuffer());
+	const value: unknown = JSON.parse(text);
+	return JSON.stringify(value) === text.replace(/("(?:[^"\\]|\\.)*")|\s+/g, '$1') ? value : invalid();
+}
+
+type Billing = ReturnType<typeof readBilling>;
+type Stop = Extract<Action, { op: 'cancel' | 'disable' }>;
+const stopped = (billing: Billing, op: Stop['op']) => op === 'cancel' ? billing.cancel_at_end : !billing.reload.enabled;
+
+// What one reading of the account says about a checkout. Core takes a checkout only at its own revision and moves on with
+// it, lists every invoice, and never changes the kind or the amount due of one. So only a later account can prove it, and
+// a reading that does not fit these rules says nothing. `sent` has the stops that were sent at the same revision. Core took
+// at most one of all these commands, so the very next account cannot show the checkout and such a stop.
+export function verdict(billing: Billing, { action, revision }: Attempt, sent: Stop['op'][] = []): 'recorded' | 'refused' | 'open' | 'unclear' {
+	if (billing.revision < revision) return 'unclear';
+	const invoice = billing.invoices.find((i) => i.key === action.key);
+	if (billing.revision === revision) return invoice ? 'unclear' : 'open';
+	if (!invoice) return 'refused';
+	if (billing.revision === revision + 1 && sent.some((op) => stopped(billing, op))) return 'unclear';
+	return invoice.kind === action.purchase.kind && sameAmount(invoice.due, action.expected_due) ? 'recorded' : 'unclear';
+}
+
+// Both sides come from `command`, so the same checkout always gives the same text.
+export function repeats(open: Attempt, action: Action, revision?: number): boolean {
+	return JSON.stringify(open) === JSON.stringify({ action, revision });
+}
+
+// These two buy nothing and only end later charges, so they do not wait for the result of a checkout.
+export function stops(action: Action): action is Stop {
+	return action.op === 'cancel' || action.op === 'disable';
+}
+
+// Core answers an accepted change with the whole account. The change is confirmed only if that account shows it.
+// Beside an open checkout it must also be later than the change and fit that checkout. If both were sent at one revision,
+// Core took only one of them, and a stop that it took leaves no invoice for that checkout.
+export function confirms(billing: Billing, action: Action, revision: number, open: Attempt | null, sent: Stop['op'][]): boolean {
+	const { reload } = billing;
+	if (open && stops(action)) {
+		const said = verdict(billing, open);
+		if (billing.revision <= revision || said === 'unclear' || (said === 'recorded' && open.revision === revision)) return false;
+	}
+	switch (action.op) {
+		case 'view': return true;
+		case 'quote': return billing.quote !== null;
+		case 'checkout': return verdict(billing, { action, revision }, sent) === 'recorded';
+		case 'cancel':
+		case 'disable': return stopped(billing, action.op);
+		case 'downgrade': return billing.downgrade === action.tier;
+		case 'configure': return reload.enabled && sameAmount(reload.amount, action.amount) && sameAmount(reload.cap, action.cap);
+	}
+}
 
 const declined = 'Billing declined this change. Check your current plan and amounts before you try again.';
 // The account writer and the seat pool answer with these codes before they record anything.
@@ -27,12 +83,19 @@ const refusals = {
 	invalid_billing_request: declined,
 	amount_overflow: declined
 };
+// What the same codes mean for a stop. It has no quote, and an open checkout is no reason to refuse it.
+const unstopped = {
+	...refusals,
+	billing_conflict: 'The account changed first, so billing did not make this change. Check the account as it is now before you try again.',
+	resolve_holds: 'Billing did not cancel the plan, because credit is held for work or a plan invoice awaits payment. Try again after that.'
+};
 
-export async function refusal(response: Response): Promise<{ message: string; recorded: 'no' | 'unknown' }> {
-	const body: unknown = await response.json().catch(() => null);
+export async function refusal(response: Response, action: Action): Promise<{ message: string; recorded: 'no' | 'unknown' }> {
+	const body: unknown = await exactJson(response).catch(() => null);
 	const code = body && typeof body === 'object' && 'error' in body ? body.error : null;
-	return typeof code === 'string' && Object.hasOwn(refusals, code)
-		? { message: refusals[code as keyof typeof refusals], recorded: 'no' }
+	const messages = stops(action) ? unstopped : refusals;
+	return typeof code === 'string' && Object.hasOwn(messages, code)
+		? { message: messages[code as keyof typeof refusals], recorded: 'no' }
 		: { message: declined, recorded: 'unknown' };
 }
 
@@ -91,14 +154,13 @@ export function command(form: FormData, account: string, by: string): Action {
 	}
 }
 
-type Checkout = Extract<Action, { op: 'checkout' }>;
-
 // A checkout with no clear answer, kept in the owner's browser. It can only be sent again
-// with the same reference, amounts and revision, so Core records it at most once.
+// with the same reference, amounts and revision, so Core records it at most once. Beside it are the stops that were sent
+// at its revision and not refused. An earlier build of this page ignores them.
 export function uncertain(cookies: Cookies, account: string, by: string) {
 	const name = 'gannet_checkout_' + encodeURIComponent(account);
 	const options = { path: '/account/billing', httpOnly: true, sameSite: 'lax' } as const;
-	function read(): { action: Checkout; revision: number } | null {
+	function read(): Attempt | null {
 		try {
 			const form = new FormData();
 			for (const [field, value] of new URLSearchParams(cookies.get(name))) form.append(field, value);
@@ -108,11 +170,17 @@ export function uncertain(cookies: Cookies, account: string, by: string) {
 			return null;
 		}
 	}
+	// Only for a checkout of this owner. A cookie that `read` ignores has nothing to say about the next one either.
+	const sent = () => read() ? new URLSearchParams(cookies.get(name)).getAll('stop').filter((op) => op === 'cancel' || op === 'disable') : [];
+	function keep({ action: { purchase, ...action }, revision }: Attempt, stops = sent()) {
+		const fields = Object.entries({ account, by, revision, ...purchase, ...action }).map(([field, value]) => [field, String(value)]);
+		cookies.set(name, new URLSearchParams([...fields, ...stops.map((op) => ['stop', op])]).toString(), options);
+	}
 	return {
-		read,
-		keep({ purchase, ...action }: Checkout, revision: number) {
-			const fields = Object.entries({ account, by, revision, ...purchase, ...action });
-			cookies.set(name, new URLSearchParams(fields.map(([field, value]) => [field, String(value)])).toString(), options);
+		read, sent, keep,
+		stop(op: Stop['op'], revision: number) {
+			const open = read();
+			if (open?.revision === revision) keep(open, [...new Set([...sent(), op])]);
 		},
 		forget(key: string) {
 			if (read()?.action.key === key) cookies.delete(name, options);

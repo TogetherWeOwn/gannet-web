@@ -1,6 +1,6 @@
 import { error } from '@sveltejs/kit';
 import { verifyComputerFees } from '../computer-fee.ts';
-import { createClient, type Balance, type Receipts } from '../contract.ts';
+import { createClient, type Amount, type Balance, type Receipts } from '../contract.ts';
 import { gatewayOrigin } from './forward.ts';
 import type { Access, Account, Role } from './session.ts';
 import type { Manifest } from './core.ts';
@@ -8,13 +8,15 @@ import type { Manifest } from './core.ts';
 type Bindings = Cloudflare.Env & { WEB_KEY?: string; GANNET_ACCESS?: string };
 type Grant = { id: string; generation: string };
 type Ticket = { user: string; expires: number; accounts: Grant[] };
+// The balance as it can be used now. Only an owner gets the amount under review, and an earlier gateway sends none.
+export type Shown = Balance & { readonly disputed?: Amount };
 type Dashboard = {
 	account: string;
 	user: string;
 	kind: Account['kind'];
 	name: string;
 	role: Role;
-	balance: Balance;
+	balance: Shown;
 	keys: string[];
 	requests: (Manifest & { request: string })[];
 };
@@ -51,7 +53,7 @@ function validate(d: Dashboard, account: string, user: string) {
 	if (d.account !== account || d.user !== user || !['owner', 'member'].includes(d.role)
 		|| !['personal', 'team'].includes(d.kind) || typeof d.name !== 'string'
 		|| !d.keys.every((id) => keyId.test(id)) || !Array.isArray(d.requests)
-		|| ![d.balance.monthly, d.balance.wallet, d.balance.held, d.balance.spendable].every(
+		|| ![d.balance.monthly, d.balance.wallet, d.balance.held, d.balance.spendable, ...('disputed' in d.balance ? [d.balance.disputed] : [])].every(
 			(s) => typeof s === 'string' && /^\d{1,7}\.\d{12}$/.test(s) && s.padStart(20, '0') <= '9223372.036854775807'
 		)) unavailable();
 	return d;

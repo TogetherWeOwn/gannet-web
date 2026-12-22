@@ -16,6 +16,9 @@ async function owner(page: Page) {
 	await expect(page.getByTestId('account-context')).toContainText(world.teams.first);
 }
 
+// Every button on the page except the two that switch the account and sign out.
+const offers = (page: Page) => page.locator('main button').filter({ hasNotText: /^\s*(Switch|Sign out)\s*$/ });
+
 test('six owner snapshots show the signed-in plan, exact credit and invoice', async ({ page }) => {
 	await owner(page);
 	for (const [tier, grant] of [['20', '20'], ['100', '105'], ['250', '268'], ['500', '545'], ['1000', '1110'], ['2000', '2250']]) {
@@ -52,20 +55,89 @@ test('a $95 upgrade still awaits payment after reload. The $5 monthly balance is
 
 test('a checkout with no answer keeps its reference through a refresh and is recorded once', async ({ page }) => {
 	await owner(page);
-	await page.goto(path + 'interrupted');
+	const older = await page.context().newPage();
+	for (const tab of [older, page]) await tab.goto(path + 'interrupted');
 	await page.getByRole('button', { name: 'Preview upgrade' }).click();
 	const key = await page.getByRole('region', { name: 'Review upgrade' }).locator('input[name=key]').inputValue();
 	await page.getByRole('button', { name: 'Confirm test checkout' }).click();
 	await expect(page.getByRole('alert')).toContainText('The result is unknown');
 	await page.goto(path + 'interrupted');
-	await page.getByRole('link', { name: 'Refresh billing' }).click();
+	const open = page.getByRole('region', { name: 'Checkout without a clear result' });
+	await expect(open).toContainText('creates an unpaid invoice for $95.00');
+	// Nothing but the retry, the two stops and links that only read. Both links leave the checkout open.
+	const left = ['Retry this checkout', 'Cancel at renewal', 'Disable auto-reload'];
+	for (const name of ['Refresh billing', 'Check its status']) {
+		await page.getByRole('link', { name }).click();
+		await expect(open).toContainText('You do not have to retry');
+		await expect(offers(page)).toHaveText(left);
+	}
+	const axe = await new AxeBuilder({ page }).withTags(['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa', 'wcag22aa']).analyze();
+	expect(axe.violations).toEqual([]);
+	expect(await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth)).toBeLessThanOrEqual(0);
 	const retry = page.getByRole('button', { name: 'Retry this checkout' });
-	await expect(page.locator('form').filter({ has: retry }).locator('input[name=key]')).toHaveValue(key);
+	const kept = page.locator('form').filter({ has: retry }).locator('input[name=key]');
+	await expect(kept).toHaveValue(key);
+	// The account as it was before the quote says nothing about this checkout, and it offers no other purchase.
+	await page.goto(path + 'earlier');
+	await expect(page.getByRole('alert')).toContainText('Billing is unavailable');
+	await expect(kept).toHaveValue(key);
+	await expect(offers(page)).toHaveText(['Retry this checkout']);
+	await expect(page.getByTestId('billing').locator('data')).toHaveCount(0);
+	// A tab from before still has its forms, and the server sends none of them.
+	await older.getByRole('button', { name: 'Preview upgrade' }).click();
+	await expect(older.getByRole('alert')).toContainText('An earlier checkout has no clear result yet');
+	await expect(offers(older)).toHaveText(left);
+	await page.goto(path + 'interrupted');
+	await expect(kept).toHaveValue(key);
 	await retry.click();
 	await expect(page.getByRole('status')).toContainText(key);
 	await page.goto(path + 'interrupted');
 	await expect(page.getByRole('row').filter({ hasText: key })).toHaveCount(1);
 	await expect(retry).toHaveCount(0);
+	// The invoice of the upgrade waits, so the plan cannot end yet. The tab from before has an old revision.
+	await older.getByRole('button', { name: 'Disable auto-reload' }).click();
+	await expect(older.getByRole('alert')).toContainText('The account changed first');
+	await page.getByText('Cancel subscription').click();
+	await page.getByRole('button', { name: 'Cancel at renewal' }).click();
+	await expect(page.getByRole('alert')).toContainText('Billing did not cancel the plan, because');
+	await page.getByRole('button', { name: 'Disable auto-reload' }).click();
+	await expect(page.getByRole('status')).toHaveText('Billing settings updated.');
+	await expect(page.getByTestId('reload').locator('dd').first()).toHaveText('Off');
+	await expect(page.getByRole('row').filter({ hasText: key })).toContainText('Awaiting payment');
+});
+
+test('an owner can cancel and turn off auto-reload while a checkout has no answer', async ({ page }) => {
+	await owner(page);
+	await page.goto(path + 'interrupted');
+	await page.getByRole('button', { name: 'Preview upgrade' }).click();
+	const key = await page.getByRole('region', { name: 'Review upgrade' }).locator('input[name=key]').inputValue();
+	await page.getByRole('button', { name: 'Confirm test checkout' }).click();
+	const open = page.getByRole('region', { name: 'Checkout without a clear result' });
+	await expect(open).toContainText('except to turn off auto-reload or cancel at renewal');
+	await expect(open).toContainText('does not withdraw this checkout');
+	const older = await page.context().newPage();
+	await older.goto(path + 'interrupted');
+	await page.getByText('Cancel subscription').click();
+	await page.getByRole('button', { name: 'Cancel at renewal' }).click();
+	await expect(page.getByRole('status')).toHaveText('Billing settings updated.');
+	await expect(page.getByTestId('settled')).toContainText('did not record checkout ' + key);
+	await expect(open).toHaveCount(0);
+	await expect(page.getByTestId('billing')).toContainText('Ends');
+	await expect(page.getByTestId('reload').locator('dd').first()).toHaveText('On');
+	const axe = await new AxeBuilder({ page }).withTags(['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa', 'wcag22aa']).analyze();
+	expect(axe.violations).toEqual([]);
+	expect(await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth)).toBeLessThanOrEqual(0);
+	// The exact retry from the tab before comes too late, and nothing was bought.
+	await older.getByRole('button', { name: 'Retry this checkout' }).click();
+	await expect(older.getByRole('alert')).toContainText('The quote or account changed');
+	await expect(older.getByRole('row').filter({ hasText: key })).toHaveCount(0);
+	await page.getByRole('button', { name: 'Disable auto-reload' }).click();
+	await expect(page.getByRole('status')).toHaveText('Billing settings updated.');
+	await expect(page.getByTestId('reload').locator('dd').first()).toHaveText('Off');
+	await page.goto(path + 'interrupted');
+	await expect(page.getByTestId('billing')).toContainText('Ends');
+	await expect(page.getByTestId('settled')).toHaveCount(0);
+	await expect(offers(page)).toHaveText(['Preview top-up']);
 });
 
 test('wallet quotes stay separate from paid invoices, suspended reloads and cancellations', async ({ page }) => {

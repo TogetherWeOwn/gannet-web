@@ -1,5 +1,5 @@
 import { fail } from '@sveltejs/kit';
-import { command, plans, readBilling, refusal, revision, transport, uncertain } from '#lib/server/billing.ts';
+import { command, confirms, exactJson, plans, readBilling, refusal, repeats, revision, stops, transport, uncertain, verdict } from '#lib/server/billing.ts';
 import type { Action } from '#lib/billing.ts';
 import { error } from '@sveltejs/kit';
 import { ledger, receiptScenario } from '#lib/server/ledger.ts';
@@ -15,19 +15,21 @@ export const load = async (event) => {
 	const call = transport(event);
 	if (call) {
 		const { account, user } = owner(event.locals);
-		const unavailable = { state: 'unavailable' } as const;
+		const saved = uncertain(event.cookies, account.id, user.id);
+		const last = saved.read();
+		// Nothing is shown from a reading that failed or contradicts the open checkout. That checkout stays open.
+		const unavailable = { state: 'unavailable' as const, ...(last && { retry: last }) };
 		if (!account.core) return unavailable;
 		try {
 			const action = { op: 'view' } as const;
 			const response = await call(account.core, user.id, action);
 			if (!response.ok) return unavailable;
-			const billing = readBilling(await response.json(), account.core, action);
-			const saved = uncertain(event.cookies, account.id, user.id);
-			const last = saved.read();
-			// Core refuses this checkout for good once the account has moved past its revision.
-			const open = last?.revision === billing.revision && !billing.invoices.some((i) => i.key === last.action.key);
-			if (last && !open) saved.forget(last.action.key);
-			return { state: 'owner' as const, billing, plans, key: crypto.randomUUID(), retry: open ? last : null };
+			const billing = readBilling(await exactJson(response), account.core, action);
+			const said = last && verdict(billing, last, saved.sent());
+			if (said === 'unclear') return unavailable;
+			const settled = last && said !== 'open' ? { key: last.action.key, recorded: said === 'recorded' } : null;
+			if (settled) saved.forget(settled.key);
+			return { state: 'owner' as const, billing, plans, key: crypto.randomUUID(), retry: settled ? null : last, settled };
 		} catch {
 			return unavailable;
 		}
@@ -56,32 +58,44 @@ export const actions = {
 			return fail(400, { message: 'Check the account and values. Enter dollars with up to two decimal places and whole seats. To confirm a change, preview it again.' });
 		}
 		const saved = uncertain(event.cookies, account.id, user.id);
+		const open = saved.read();
+		// Core may already have the open checkout, even if the last reading did not show it. Until that is clear, only the
+		// very same checkout is sent again. Any other purchase or plan change could buy twice or replace the original.
+		if (open && !stops(action) && !repeats(open, action, expected)) {
+			return fail(409, {
+				account: account.id, by: user.id,
+				message: 'An earlier checkout has no clear result yet. This change was not sent. Refresh billing to check that checkout.',
+				reference: open.action.key
+			});
+		}
 		try {
 			const response = await call(account.core, user.id, action, expected);
 			if (response.status >= 400 && response.status < 500) {
-				const { message, recorded } = await refusal(response);
-				if (action.op !== 'checkout') return fail(409, { message });
-				if (recorded === 'no') {
-					saved.forget(action.key);
-					return fail(409, { message });
-				}
+				const { message, recorded } = await refusal(response, action);
+				if (action.op === 'checkout' && recorded === 'no') saved.forget(action.key);
+				if (recorded === 'no' || (action.op !== 'checkout' && !stops(action))) return fail(409, { message });
 			}
 			if (!response.ok) throw new Error();
-			const current = readBilling(await response.json(), account.core, action);
+			const current = readBilling(await exactJson(response), account.core, action);
 			if (action.op === 'quote' && current.quote) {
 				return {
 					account: account.id, by: user.id, key: crypto.randomUUID(),
 					purchase: action.purchase, quote: current.quote, revision: current.revision
 				};
 			}
-			if (action.op === 'checkout' && !current.invoices.some((i) => i.key === action.key)) throw new Error();
-			return { account: account.id, by: user.id, accepted: action.op, key: 'key' in action ? action.key : null };
+			if (!confirms(current, action, expected!, open, saved.sent())) throw new Error();
+			if (stops(action)) saved.stop(action.op, expected!);
+			const accepted = { account: account.id, by: user.id, accepted: action.op, key: 'key' in action ? action.key : null };
+			return action.op === 'checkout' ? accepted : { ...accepted, revision: current.revision };
 		} catch {
-			if (action.op === 'checkout') saved.keep(action, expected!);
+			if (action.op === 'checkout') saved.keep({ action, revision: expected! });
+			if (stops(action)) saved.stop(action.op, expected!);
 			return fail(503, {
 				account: account.id, by: user.id,
-				message: 'The result is unknown. Refresh billing and check the invoice reference before you try again.',
-				reference: 'key' in action ? action.key : null
+				message: stops(action)
+					? 'The result is unknown. Billing may have made this change or not. Refresh billing and check the setting before you try again.'
+					: 'The result is unknown. Refresh billing and check the invoice reference before you try again.',
+				reference: 'key' in action && !stops(action) ? action.key : null
 			});
 		}
 	}

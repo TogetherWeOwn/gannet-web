@@ -3,7 +3,7 @@
 	import Money from '#lib/Money.svelte';
 	import Scroll from '#lib/Scroll.svelte';
 	import Unreadable from '#lib/Unreadable.svelte';
-	import { invoiceKind, invoiceState, type Purchase } from '#lib/billing.ts';
+	import { invoiceKind, invoiceState, type Attempt, type Purchase } from '#lib/billing.ts';
 	import { usd, type TierId } from '#lib/contract.ts';
 	import { time } from '#lib/format.ts';
 	import type { PageProps } from './$types';
@@ -12,6 +12,10 @@
 	const plans = $derived(data.state === 'owner' ? data.plans : []);
 	const price = (tier: TierId) => usd(plans.find((p) => p.id === tier)!.seat_price);
 	const result = $derived(form && 'account' in form && form.account === data.account.id && form.by === data.user.id ? form : null);
+	const renews = $derived(data.state === 'owner' && data.billing.tier !== null && !data.billing.cancel_at_end);
+	const stops = $derived([
+		data.state === 'owner' && data.billing.reload.enabled && 'turn off auto-reload', renews && 'cancel at renewal'
+	].filter(Boolean).join(' or '));
 </script>
 
 <svelte:head><title>Billing · Gannet</title></svelte:head>
@@ -41,8 +45,55 @@
 		<input type="hidden" name="expected_grant" value={grant} />
 		<input type="hidden" name="expected_reclaim" value={reclaim} />
 		<button type="submit">{button}</button>
-		<a href={page.url.pathname + page.url.search} data-sveltekit-reload>Back to billing</a>
 	</form>
+{/snippet}
+
+{#snippet refresh(label: string)}
+	<a href={page.url.pathname + page.url.search} data-sveltekit-reload>{label}</a>
+{/snippet}
+
+{#snippet unresolved({ action, revision }: Attempt)}
+	{@const p = action.purchase}
+	{@const seats = 'seats' in p ? p.seats + (p.seats === 1 ? ' seat' : ' seats') : ''}
+	<section class="panel" aria-labelledby="unresolved" data-testid="unresolved">
+		<h2 id="unresolved">Checkout without a clear result</h2>
+		<p>{invoiceKind[p.kind]}{seats && ', ' + seats}, {usd(action.expected_due)} due. Reference <code>{action.key}</code></p>
+		<p>
+			Billing may have recorded it or not. {@render refresh('Check its status')} as often as you like. Checking changes nothing.
+			You do not have to retry. Until the result is clear, this page sends no other billing change{stops && ', except to ' + stops}.
+		</p>
+		{#if stops}
+			<p>
+				That does not withdraw this checkout. If billing recorded it, its invoice stays.
+				If not, billing refuses a retry after such a change.
+			</p>
+		{:else if data.state === 'unavailable'}
+			<p>To turn off auto-reload or cancel at renewal, refresh until billing can be read.</p>
+		{/if}
+		<h3>If you retry</h3>
+		<p>
+			{#if p.kind === 'remove_seats'}
+				This removes {seats} and {usd(action.expected_reclaim)} of monthly credit at once, without a payment.
+				{usd(action.expected_offset)} is credited toward future invoices.
+			{:else if p.kind === 'topup'}
+				This creates an unpaid invoice for {usd(action.expected_due)}. The wallet gets {usd(action.expected_grant)} only after payment.
+			{:else}
+				This creates an unpaid invoice for {usd(action.expected_due)}. Your plan, seats and credit change only after payment.
+				You cannot change or cancel the plan until the payment processor confirms that this invoice is paid or can no longer be paid. Waiting alone does not end that.
+			{/if}
+			If billing already recorded this checkout, a retry changes nothing.
+		</p>
+		{@render checkout(p, action.expected_due, action.expected_offset, action.expected_grant, action.expected_reclaim, action.key, revision, 'Retry this checkout')}
+	</section>
+{/snippet}
+
+{#snippet updated(revision?: number)}
+	{#if result && 'accepted' in result && result.revision !== undefined}
+		<p class="panel" role="status">
+			Billing settings updated.
+			{#if revision !== undefined && revision < result.revision}The account below is from an earlier reading. {@render refresh('Read it again')}{/if}
+		</p>
+	{/if}
 {/snippet}
 
 {#snippet selectPlan(title: string, choices: typeof plans)}
@@ -68,8 +119,21 @@
 	<p class="updated">
 		<span class="state warn">Test billing</span>
 		Updated {time(b.as_of_ms)} · Prices {b.price_version}
-		<a href={page.url.pathname + page.url.search} data-sveltekit-reload>Refresh billing</a>
+		{@render refresh('Refresh billing')}
 	</p>
+	{@render updated(b.revision)}
+	{#if data.retry}
+		{@render unresolved(data.retry)}
+	{:else if data.settled && !(result && 'accepted' in result && result.accepted === 'checkout')}
+		<p class="panel" data-testid="settled">
+			{#if data.settled.recorded}
+				Billing recorded checkout <code>{data.settled.key}</code>. Its invoice below shows the payment status.
+			{:else}
+				Billing did not record checkout <code>{data.settled.key}</code> before the account changed, and can no longer take it.
+				It changed nothing.
+			{/if}
+		</p>
+	{/if}
 	{#if b.review}
 		{@const disputed = b.invoices.filter((i) => i.disputed !== null)}
 		<div role="alert" class="panel alert">
@@ -110,23 +174,10 @@
 			<p>Credit and seats change only after confirmation. No real money moves.</p>
 			{#if p.kind === 'subscribe'}<p>You pay for the greater of active members and reserved seats.</p>{/if}
 			{@render checkout(p, q.due, q.offset, q.grant, q.reclaim, result.key, result.revision, 'Confirm test checkout')}
+			{@render refresh('Back to billing')}
 		</section>
-	{:else if data.retry}
-		{@const { action: retry, revision } = data.retry}
-		<p>
-			Retry the same checkout for {usd(retry.expected_due)} with the same invoice reference.
-			{#if retry.purchase.kind === 'remove_seats'}Future invoice credit {usd(retry.expected_offset)}.{/if}
-			<code>{retry.key}</code>
-		</p>
-		{@render checkout(retry.purchase, retry.expected_due, retry.expected_offset, retry.expected_grant, retry.expected_reclaim, retry.key, revision, 'Retry this checkout')}
-	{:else if result && 'accepted' in result}
-		<p class="panel" role="status">
-			{#if result.accepted === 'checkout'}
-				Checkout recorded. Check invoice <code>{result.key}</code> for payment status.
-			{:else}
-				Billing settings updated.
-			{/if}
-		</p>
+	{:else if !data.retry && result && 'accepted' in result && result.accepted === 'checkout'}
+		<p class="panel" role="status">Checkout recorded. Check invoice <code>{result.key}</code> for payment status.</p>
 	{/if}
 
 	<div class="summary" data-testid="billing">
@@ -185,8 +236,9 @@
 		<p>No invoices yet.</p>
 	{/if}
 
-	{#if !b.review}
-		<h2>Plan and seats</h2>
+	{@const buying = !b.review && !data.retry}
+	{#if buying || renews}<h2>Plan and seats</h2>{/if}
+	{#if buying}
 		<p>Resolve open holds before a plan change. New seats receive prorated credit. Remove only unused seats.</p>
 		{#if !b.tier}
 			<form method="POST">
@@ -222,15 +274,23 @@
 					<button type="submit">Schedule downgrade</button>
 				</form>
 			{/if}
-			<details>
-				<summary>Cancel subscription</summary>
-				<p>Monthly credit expires at renewal. Keep using the wallet at single Starter limits.</p>
-				<form method="POST">
-					{@render context('cancel', data.key, b.revision)}
-					<button type="submit">Cancel at renewal</button>
-				</form>
-			</details>
 		{/if}
+	{/if}
+	{#if renews}
+		<details>
+			<summary>Cancel subscription</summary>
+			<p>Monthly credit expires at renewal. Keep using the wallet at single Starter limits.</p>
+			<p>
+				Invoices stay, and open ones can still be paid.
+				Billing refuses to cancel while credit is held or a plan invoice awaits payment.
+			</p>
+			<form method="POST">
+				{@render context('cancel', data.key, b.revision)}
+				<button type="submit">Cancel at renewal</button>
+			</form>
+		</details>
+	{/if}
+	{#if buying}
 		<h2>Wallet top-up</h2>
 		<p>Check the bonus for this purchase before you confirm. Wallet funds carry over each month.</p>
 		<form method="POST">
@@ -252,8 +312,8 @@
 		<dt>Declines</dt><dd>{b.reload.declines}</dd>
 	</dl>
 	{#if b.reload.pending}
-		<p role="status">Reload pending. Wait for payment confirmation before changing the settings.</p>
-	{:else if !b.review && !b.cancel_at_end && b.tier}
+		<p role="status">Reload pending. Wait for payment confirmation before changing the amounts.</p>
+	{:else if buying && renews}
 		<form method="POST">
 			{@render context('configure', data.key, b.revision)}
 			<label>Reload amount in USD <input name="amount" inputmode="decimal" required /></label>
@@ -262,6 +322,7 @@
 		</form>
 	{/if}
 	{#if b.reload.enabled}
+		{#if b.reload.pending}<p>Disabling auto-reload stops later reloads. A pending reload can still be charged.</p>{/if}
 		<form method="POST">
 			{@render context('disable', data.key, b.revision)}
 			<button type="submit">Disable auto-reload</button>
@@ -270,7 +331,9 @@
 {:else}
 	<div data-testid="billing">
 		{#if data.state === 'unavailable'}
+			{@render updated()}
 			<p role="alert" class="panel alert">Billing is unavailable. Refresh to check the latest balance and invoices.</p>
+			{#if 'retry' in data && data.retry}{@render unresolved(data.retry)}{/if}
 		{:else if data.state === 'incomplete'}
 			<Unreadable what="Billing amounts" required={data.required} failures={data.failures} />
 		{:else if data.balance}

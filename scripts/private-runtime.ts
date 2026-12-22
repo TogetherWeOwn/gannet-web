@@ -86,7 +86,7 @@ export async function runtime() {
 				durableObjects: { ACCOUNT: { className: 'Account', useSQLite: true }, CAPACITY: { className: 'Capacity', useSQLite: true } },
 				bindings: {
 					SYSTEM_KEY: systemKey, WEB_KEY: webKey, BILLING_OWNER_KEY: billingKey,
-					GANNET_MODE: 'synthetic', ROUTES: JSON.stringify(routes),
+					GANNET_MODE: 'synthetic', CLOCK: 'controlled', ROUTES: JSON.stringify(routes),
 					LEASE_MS: '5000', RENEW_MS: '1000', KEEPALIVE_MS: '1000', FIRST_BYTE_TIMEOUT_MS: '1500', SUPPLY_RETRY_MS: '30000'
 				},
 			}]

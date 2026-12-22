@@ -14,9 +14,40 @@ The hosted Boat job runs `npm run check` and `npm test`. Its Node tests use a fa
 binding to verify the HMAC, account, revision and retry key. They refuse a stale
 account, changed owner, invalid amount, duplicate invoice and unknown contract.
 A checkout with no clear answer keeps its original key, amounts and revision in an
-HTTP-only cookie for the billing page. The owner can refresh and retry it. The cookie
-goes once the invoice appears, the account moves past that revision, or Core says
-that it recorded nothing. Any other refusal, such as an expired grant, keeps it.
+HTTP-only cookie for the billing page. Until its result is clear, the server sends no other
+purchase, downgrade or reload amount, also not from an older tab, and no retry with any
+other field. The page hides those forms, says what a retry would do and links to a plain
+read of the account. Core records a checkout only at the revision of its quote, and that
+raises the revision. So the cookie goes once a later revision shows its invoice with the
+same kind and amount due, a later revision shows no invoice with its key, or Core says
+that it recorded nothing. Any other refusal, such as an expired grant, keeps it. A reading
+that is older than the quote, that already has the invoice at the revision of the quote,
+or that shows its key with another kind or amount, decides nothing. Neither does a timeout
+or a failed read. The page then hides the amounts. The answer to a checkout or to a retry
+needs the same proof before the page calls it recorded.
+
+Turning off auto-reload and canceling at renewal do not wait for that. They buy nothing.
+Each one goes to Core with its own key and the revision of the page, and Core decides.
+It always turns auto-reload off. It refuses to cancel while credit is held or a plan
+invoice awaits payment. It refuses both if the account has changed since the page was read.
+Neither withdraws the checkout. If Core recorded it, the invoice stays and can be paid. If
+not, the new revision means that Core can no longer take it, and the next reading says so.
+Web reports such a change only if Core's answer shows it at a later revision and fits the
+open checkout. Any other answer is unknown, and the checkout stays open.
+
+Core takes one command for each revision. So a stop and a checkout that were sent at the same
+revision cannot both be recorded. If the answer to the stop also has the invoice, Web reports
+neither. The cookie keeps the name of each such stop that Core did not refuse. If the very next
+revision then shows the invoice and that stop, a refresh or a retry settles nothing, and the
+retry stays. A later revision can have both, because a stop can be sent again. An earlier
+build of the page ignores the added field.
+
+An owner does not have to retry. Nothing expires, and nothing can withdraw the checkout.
+Only Core can say that it will never take it, and it has no command for that. So the
+checkout stays open in that browser until one of the events above. Until then the owner
+can use those two controls there, but not buy or change anything else. Closing the browser
+drops the cookie and settles nothing.
+
 A confirmation returns all four quoted amounts, including the future invoice
 credit for removed seats. A form without one of them is refused before any
 request. If an amount changed, Core refuses the checkout and the owner previews

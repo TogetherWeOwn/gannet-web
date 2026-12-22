@@ -17,6 +17,9 @@ export type Action =
 	| { op: 'downgrade'; key: string; tier: TierId }
 	| { op: 'configure'; key: string; amount: Amount; cap: Amount };
 
+// A checkout as it was sent, with the revision of its quote.
+export type Attempt = { action: Extract<Action, { op: 'checkout' }>; revision: number };
+
 export const invoiceKind = {
 	subscribe: 'Subscription',
 	add_seats: 'Add seats',
