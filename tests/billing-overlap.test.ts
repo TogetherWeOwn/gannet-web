@@ -14,6 +14,8 @@ type Fate = 'answered' | 'lost before Core' | 'lost after Core';
 
 const buy = (n: number, revision: number): Fields => ({ op: 'checkout', key: id(n), revision: String(revision), kind: 'topup', amount: due,
 	expected_due: due, expected_offset: zero, expected_grant: '204.000000000000', expected_reclaim: zero });
+// The open checkouts that a browser keeps. Another cookie has the orders that its owner was told about.
+const checkouts = (held: Map<string, string>) => [...held.keys()].filter((name) => name.startsWith('gannet_checkout_')).length;
 const stop = (op: string, n: number, revision: number): Fields => ({ op, key: id(n), revision: String(revision) });
 
 // Core takes a new command only at the current revision, and each one that it takes adds one. A repeated one changes nothing.
@@ -64,7 +66,7 @@ function browser(here = core(), account = 'team-one', user = 'owner-one', held =
 		};
 		const grant = { user, expires: Date.now() + 60_000, accounts: [{ id: upgrade.account, generation: '7' }] };
 		const event = {
-			url, cookies, request: new Request(url, { method: 'POST', body: new URLSearchParams({ account, by: user, ...fields }) }),
+			url, cookies, request: new Request(url, { method: 'POST', body: new URLSearchParams({ account, by: user, ...(fields?.op === 'checkout' && { beside: '' }), ...fields }) }),
 			platform: { env: { GANNET_ACCESS: JSON.stringify({ [digest]: grant }), GANNET_BILLING_KEY: 'synthetic-only-billing-test-vector', GANNET_BILLING: { fetch } } },
 			locals: { access: { account: { core: upgrade.account, id: account }, user: { id: user }, role: 'owner', session: ticket + '.' + upgrade.account } }
 		} as never;
@@ -137,7 +139,7 @@ for (const [name, request] of Object.entries(earlier)) test(`a late answer to ${
 		if (arrives === 'after B') late.arrive();
 		const last = await now(null);
 		if (last.settled) assert.deepEqual(last.settled, a, at);
-		assert.equal(held.size, 0, at);
+		assert.equal(checkouts(held), 0, at);
 		assert.deepEqual(core.state.bought, took ? [id(1), id(2)] : [id(2)], at);
 	}
 });
@@ -168,7 +170,7 @@ test('two checkouts of one revision are both offered, the later one first. Core 
 			[first, second][i].arrive();
 			for (const reads of end === 'Core had the earlier one' ? [false] : [false, true]) {
 				const { retry, others } = await now(null, { reads });
-				assert.deepEqual([retry, ...others], held.size === 2 ? [shown(c), shown(a)] : [shown([a, c][i])]);
+				assert.deepEqual([retry, ...others], checkouts(held) === 2 ? [shown(c), shown(a)] : [shown([a, c][i])]);
 			}
 		}
 		if (end === 'the later one is recorded' || end === 'the earlier one is recorded') {
@@ -182,7 +184,7 @@ test('two checkouts of one revision are both offered, the later one first. Core 
 		} else {
 			assert.deepEqual((await now(null)).settled, { key: id(1), recorded: true });
 		}
-		assert.deepEqual([held.size, core.state.bought.length], [0, 1], end);
+		assert.deepEqual([checkouts(held), core.state.bought.length], [0, 1], end);
 	}
 });
 
@@ -206,11 +208,11 @@ test('each owner and account has its own checkouts in one browser', async () => 
 	const all = [['team', 'owner-one'], ['team', 'owner-two'], ['team+1', 'owner-one'], ['team.1', 'owner-one']].map(([account, user]) => browser(core(), account, user, held));
 	for (const { now } of all) assert.deepEqual((await now(null)).retry, null);
 	for (const { now } of all) await now(a, { fate: 'lost before Core' });
-	assert.equal(held.size, all.length);
+	assert.equal(checkouts(held), all.length);
 	for (const [i, { now }] of all.entries()) {
 		await now(stop('cancel', 9, 2), { fate: 'lost before Core' });
 		assert.deepEqual((await now(a)).settled, { key: id(1), recorded: true });
-		assert.equal(held.size, all.length - i - 1);
+		assert.equal(checkouts(held), all.length - i - 1);
 		for (const other of all.slice(i + 1)) assert.deepEqual((await other.now(null)).retry, shown(a));
 	}
 });
@@ -230,7 +232,7 @@ test('a checkout that an earlier build saved can be sent again, and its late ans
 		late.arrive();
 		assert.deepEqual((await now(null)).retry, shown(b));
 		assert.deepEqual((await now(b)).settled, { key: id(2), recorded: true });
-		assert.equal(held.size, 0);
+		assert.equal(checkouts(held), 0);
 	}
 });
 
@@ -241,9 +243,9 @@ test('answers that overlap leave one cookie for a checkout after the next readin
 	for (let i = 0; i < 10; i++) for (const request of [a, stop('cancel', 20 + i, 2), stop('disable', 40 + i, 2)]) answers.push(await send(request, { fate: 'lost before Core', reads: false }));
 	for (const { arrive } of answers.reverse()) arrive();
 	assert.deepEqual((await now(null)).retry, shown(a));
-	assert.equal(held.size, 1);
+	assert.equal(checkouts(held), 1);
 	for (let i = 0; i < 10; i++) for (const request of [a, stop('cancel', 60 + i, 2)]) await now(request, { fate: 'lost before Core', reads: false });
-	assert.equal(held.size, 1);
+	assert.equal(checkouts(held), 1);
 	await now(a);
-	assert.equal(held.size, 0);
+	assert.equal(checkouts(held), 0);
 });

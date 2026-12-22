@@ -1,7 +1,7 @@
 import { openapi } from '@gannet/contract';
 import type { Cookies } from '@sveltejs/kit';
 import { seatsFrom, type Amount } from '../contract.ts';
-import { invoiceKind, invoiceState, type Action, type Attempt, type Purchase } from '../billing.ts';
+import { invoiceKind, invoiceState, type Action, type Attempt, type Order, type Purchase } from '../billing.ts';
 import { sameAmount } from '../computer-fee.ts';
 import {
 	createBillingClient, createBillingReader, invalid, parseAmount, parseTier, type BillingBindings
@@ -154,9 +154,42 @@ export function command(form: FormData, account: string, by: string): Action {
 	}
 }
 
-// A checkout with no clear answer, as this request found it in the owner's browser. `sent` has the stops that were sent at its
-// revision and not refused, `at` is when the checkout was last sent, and `names` are the cookies that hold it.
-export type Saved = { attempt: Attempt; sent: Stop['op'][]; at: string; names: string[] };
+type Jar = Pick<Cookies, 'get' | 'set' | 'delete'> & Partial<Pick<Cookies, 'getAll'>>;
+const encode = (text: string) => new TextEncoder().encode(text);
+const hex = (buffer: ArrayBuffer) => Array.from(new Uint8Array(buffer), (b) => b.toString(16).padStart(2, '0')).join('');
+
+// What this browser was told about: a short hash for each order that its page called recorded, or that its owner chose to buy
+// beside. Losing it, or a late answer that writes an older list over it, only makes the page ask once more.
+export async function told(cookies: Jar, account: string, by: string) {
+	const name = 'gannet_orders_' + encodeURIComponent(account), size = 10, most = 350;
+	const text = cookies.get(name) ?? '';
+	let known: string[] = /^([0-9a-f]{10})*$/.test(text) ? text.match(/.{10}/g) ?? [] : [];
+	const mark = async (key: string) => hex(await crypto.subtle.digest('SHA-256', encode(by + '\n' + key))).slice(0, size);
+	return {
+		async tell(keys: string[]) {
+			known = [...new Set([...known, ...await Promise.all(keys.slice(-most).map(mark))])].slice(-most);
+			cookies.set(name, known.join(''), { path: '/account/billing', httpOnly: true, sameSite: 'lax', maxAge: 400 * 86400 });
+		},
+		// The orders that an owner should see before another purchase of this kind: each one that waits for payment, and each one of
+		// the same kind that this browser was never told about. It may be the very purchase that the owner is trying to make.
+		// Without a kind, the orders that wait for payment and were never told. The scheduler makes renewals and reloads.
+		async beside({ invoices }: Billing, kind?: Purchase['kind']): Promise<Order[]> {
+			const marks = await Promise.all(invoices.map(({ key }) => mark(key)));
+			const waiting: Order[] = [], made: Order[] = [];
+			for (const [n, { key, kind: was, state, due }] of invoices.entries()) {
+				if (was === 'renew' || was === 'reload' || state === 'failed' || state === 'refunded') continue;
+				const fresh = !known.includes(marks[n]);
+				if (state === 'pending' ? fresh || kind : fresh && was === kind) (state === 'pending' ? waiting : made).push({ key, kind: was, state, due });
+			}
+			return [...waiting, ...made];
+		}
+	};
+}
+
+// A checkout with no clear answer, as this request found it in the owner's browser. `proven` means that the selling build sent
+// it, `sent` has the stops that were sent at its revision and not refused, `at` is when the checkout was last sent, and `names`
+// are the cookies that hold it.
+export type Saved = { attempt: Attempt; proven: boolean; sent: Stop['op'][]; at: string; names: string[] };
 
 // Checkouts with no clear answer, kept in the owner's browser. Each can only be sent again with the same reference, amounts
 // and revision, so Core records it at most once. Tabs overlap, and their answers can arrive in any order. So an answer never
@@ -164,12 +197,22 @@ export type Saved = { attempt: Attempt; sent: Stop['op'][]; at: string; names: s
 // Then the browser ends up with the same checkouts in every order.
 // An earlier build kept one checkout, under the plain name. It is read like the others and goes the same way. A caller that
 // cannot list its cookies has only that name.
-export function uncertain(cookies: Pick<Cookies, 'get' | 'set' | 'delete'> & Partial<Pick<Cookies, 'getAll'>>, account: string, by: string) {
+// The owner can write any cookie, so a checkout that the selling build sent carries a proof. It is made with the key that signs
+// requests to Core, over text that no such request can have. An earlier build made none, and ignores it.
+export async function uncertain(cookies: Jar, account: string, by: string, secret?: string) {
 	const plain = 'gannet_checkout_' + encodeURIComponent(account);
 	const options = { path: '/account/billing', httpOnly: true, sameSite: 'lax' } as const;
-	function parse(text: string | undefined): Pick<Saved, 'attempt' | 'sent'> | null {
+	const key = secret ? await crypto.subtle.importKey('raw', encode(secret), { name: 'HMAC', hash: 'SHA-256' }, false, ['sign', 'verify']) : null;
+	const signed = (text: string) => encode('gannet-web-checkout-v1\n' + text);
+	async function proves(text: string) {
+		const [, body, proof] = /^(.*)&proof=([\w-]{43})$/s.exec(text) ?? [];
+		if (!key || !proof) return false;
+		const bytes = Uint8Array.from(atob(proof.replaceAll('-', '+').replaceAll('_', '/')), (c) => c.charCodeAt(0));
+		return crypto.subtle.verify('HMAC', key, bytes, signed(body));
+	}
+	function parse(fields: URLSearchParams): Pick<Saved, 'attempt' | 'sent'> | null {
 		try {
-			const fields = new URLSearchParams(text), form = new FormData();
+			const form = new FormData();
 			for (const [field, value] of fields) form.append(field, value);
 			const action = command(form, account, by);
 			const sent = fields.getAll('stop').filter((op) => op === 'cancel' || op === 'disable');
@@ -180,38 +223,49 @@ export function uncertain(cookies: Pick<Cookies, 'get' | 'set' | 'delete'> & Par
 	}
 	// The latest first. Core takes one command for each revision, so only checkouts of the last revision can still be taken.
 	const open: Saved[] = [], now = Date.now();
-	for (const { name, value } of cookies.getAll?.() ?? [{ name: plain, value: cookies.get(plain) }]) {
+	let unreadable = false;
+	for (const { name, value = '' } of cookies.getAll?.() ?? [{ name: plain, value: cookies.get(plain) }]) {
 		// `encodeURIComponent` leaves no plus sign, so this never matches the cookie of another account.
-		const found = name === plain || name.startsWith(plain + '+') ? parse(value) : null;
-		if (!found) continue;
-		const [at] = name.slice(plain.length + 1).split('-', 1);
+		if (name !== plain && !name.startsWith(plain + '+')) continue;
+		const fields = new URLSearchParams(value), found = parse(fields);
+		if (!found) {
+			// It is kept, because another build may be able to read it. A checkout of another owner is none of this one's business.
+			if (cookies.getAll || value) unreadable ||= !fields.get('by') || fields.get('by') === by;
+			continue;
+		}
+		const [at] = name.slice(plain.length + 1).split('-', 1), proven = await proves(value);
 		const same = open.find(({ attempt: { action, revision } }) => repeats(found.attempt, action, revision));
-		if (!same) open.push({ ...found, at, names: [name] });
-		else Object.assign(same, { sent: [...new Set([...same.sent, ...found.sent])], at: same.at > at ? same.at : at, names: [...same.names, name] });
+		if (!same) open.push({ ...found, proven, at, names: [name] });
+		else Object.assign(same, {
+			proven: same.proven || proven, sent: [...new Set([...same.sent, ...found.sent])], at: same.at > at ? same.at : at, names: [...same.names, name]
+		});
 	}
 	open.sort((a, b) => b.attempt.revision - a.attempt.revision || b.at.localeCompare(a.at));
 
 	function forget({ names }: Pick<Saved, 'names'>) {
 		for (const name of names) cookies.delete(name, options);
 	}
-	function save({ attempt: { action: { purchase, ...action }, revision }, sent, at, names }: Saved) {
+	async function save({ attempt: { action: { purchase, ...action }, revision }, proven, sent, at, names }: Saved) {
 		const fields = Object.entries({ account, by, revision, ...purchase, ...action }).map(([field, value]) => [field, String(value)]);
+		const text = new URLSearchParams([...fields, ...sent.map((op) => ['stop', op])]).toString();
+		const proof = proven && key && btoa(String.fromCharCode(...new Uint8Array(await crypto.subtle.sign('HMAC', key, signed(text)))));
 		forget({ names });
 		cookies.set(cookies.getAll ? `${plain}+${at}-${crypto.randomUUID()}` : plain,
-			new URLSearchParams([...fields, ...sent.map((op) => ['stop', op])]).toString(), options);
+			proof ? text + '&proof=' + proof.replaceAll('+', '-').replaceAll('/', '_').replace('=', '') : text, options);
 	}
 	return {
-		open, forget,
-		keep(attempt: Attempt) {
+		open, unreadable, forget,
+		// Only a checkout that was just sent. The paused build sends none that has no proof yet.
+		async keep(attempt: Attempt) {
 			const same = open.find((o) => repeats(o.attempt, attempt.action, attempt.revision));
-			save({ sent: [], names: [], ...same, attempt, at: String(now) });
+			await save({ sent: [], names: [], ...same, proven: true, attempt, at: String(now) });
 		},
-		stop(op: Stop['op'], revision: number) {
-			for (const o of open) if (o.attempt.revision === revision && !o.sent.includes(op)) save({ ...o, sent: [...o.sent, op] });
+		async stop(op: Stop['op'], revision: number) {
+			for (const o of open) if (o.attempt.revision === revision && !o.sent.includes(op)) await save({ ...o, sent: [...o.sent, op] });
 		},
 		// Overlapping answers can leave the same checkout under several names.
-		merge(o: Saved) {
-			if (o.names.length > 1) save(o);
+		async merge(o: Saved) {
+			if (o.names.length > 1) await save(o);
 		}
 	};
 }
@@ -219,15 +273,22 @@ export function uncertain(cookies: Pick<Cookies, 'get' | 'set' | 'delete'> & Par
 // `npm run build:paused` sells nothing new. It replaces a selling build without losing the checkouts that build left open.
 export const paused = typeof __GANNET_PURCHASES_PAUSED__ === 'boolean' && __GANNET_PURCHASES_PAUSED__;
 
-export function transport({ platform, locals, url }: { platform?: unknown; locals: App.Locals; url: URL }) {
-	if (typeof __GANNET_TEST_IDENTITY__ === 'boolean' && __GANNET_TEST_IDENTITY__) {
+type Source = { platform?: unknown; locals: App.Locals };
+const bindings = ({ platform, locals }: Source) =>
+	(locals as { integration?: BillingBindings }).integration ?? (platform as { env?: BillingBindings } | undefined)?.env;
+const examples = typeof __GANNET_TEST_IDENTITY__ === 'boolean' && __GANNET_TEST_IDENTITY__;
+export const secret = (event: Source) => bindings(event)?.GANNET_BILLING_KEY ?? (examples ? 'fictional' : undefined);
+
+export function transport(event: Source & { url: URL }) {
+	const { locals, url } = event;
+	if (examples) {
 		const example = url.searchParams.get('billing');
 		const world = locals.access?.account.id;
 		if (!example || !world) return null;
 		return async (account: string, _by: string, action: Action, expected?: number) =>
 			(await import('./test/billing.ts')).example(world, account, example, action, expected);
 	}
-	const env = (locals as { integration?: BillingBindings }).integration ?? (platform as { env?: BillingBindings } | undefined)?.env;
+	const env = bindings(event);
 	if (!env || (!env.GANNET_BILLING && !env.GANNET_BILLING_KEY)) return null;
 	return createBillingClient(env, locals.access?.session);
 }

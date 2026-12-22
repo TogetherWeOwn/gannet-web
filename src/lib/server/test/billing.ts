@@ -12,9 +12,13 @@ export function example(world: string, account: string, name: string, action: Ac
 	const refuse = () => Response.json({ error: 'billing_conflict' }, { status: 409 });
 	if (account !== upgrade.account) return refuse();
 	const ended = (name === 'interrupted' && stopped.get(world)) || new Set<Action['op']>();
+	const key = name === 'interrupted' || name === 'upgrade' ? pending.get(world) : undefined;
 	const view = {
-		...upgrade, quote: null, cancel_at_end: ended.has('cancel'), stock: { ...upgrade.stock, revision: upgrade.stock.revision + ended.size },
-		reload: { ...upgrade.reload, enabled: name === 'interrupted' && !ended.has('disable') }
+		...upgrade, quote: null, cancel_at_end: ended.has('cancel'), stock: { ...upgrade.stock, revision: upgrade.stock.revision + ended.size + (key ? 1 : 0) },
+		reload: { ...upgrade.reload, enabled: name === 'interrupted' && !ended.has('disable') },
+		invoices: key ? [...upgrade.invoices, {
+			key, kind: 'upgrade', state: 'pending', due: upgrade.quote.due, grant: zero, refund: zero, settled: false
+		}] : upgrade.invoices
 	};
 	const plan = replay.find(p => p.tier === name);
 	if (action.op === 'view' && plan) {
@@ -84,28 +88,22 @@ export function example(world: string, account: string, name: string, action: Ac
 			if (grant) return Response.json({ ...view, quote: { bill: p.amount, offset: zero, due: p.amount, grant, reclaim: zero } });
 		}
 		if (p.kind !== 'upgrade' || p.tier !== 'usd100') return refuse();
-		if (action.op === 'quote') return Response.json(upgrade);
-		if (revision !== view.stock.revision || action.expected_due !== upgrade.quote.due
+		if (action.op === 'quote') return Response.json({ ...view, quote: upgrade.quote });
+		if (key === action.key) return Response.json(view);
+		if (key || revision !== view.stock.revision || action.expected_due !== upgrade.quote.due
 			|| action.expected_offset !== upgrade.quote.offset
-			|| action.expected_grant !== upgrade.quote.grant || action.expected_reclaim !== upgrade.quote.reclaim
-			|| (pending.has(world) && pending.get(world) !== action.key)) return refuse();
+			|| action.expected_grant !== upgrade.quote.grant || action.expected_reclaim !== upgrade.quote.reclaim) return refuse();
 		// The first checkout in this example gets no answer.
 		if (name === 'interrupted' && interrupted.size < interrupted.add(world).size) return new Response(null, { status: 503 });
 		pending.set(world, action.key);
-	} else if (action.op !== 'view') {
+		return example(world, account, name, { op: 'view' });
+	}
+	if (action.op !== 'view') {
 		if (name !== 'interrupted' || (action.op !== 'cancel' && action.op !== 'disable')) return refuse();
-		if (revision !== view.stock.revision + (pending.has(world) ? 1 : 0)) return refuse();
-		if (action.op === 'cancel' && pending.has(world)) return Response.json({ error: 'resolve_holds' }, { status: 409 });
+		if (revision !== view.stock.revision) return refuse();
+		if (action.op === 'cancel' && key) return Response.json({ error: 'resolve_holds' }, { status: 409 });
 		stopped.set(world, new Set(ended).add(action.op));
 		return example(world, account, name, { op: 'view' });
 	}
-
-	const key = pending.get(world);
-	if (!key) return Response.json(view);
-	return Response.json({
-		...view, stock: { revision: view.stock.revision + 1, units: 1 },
-		invoices: [...view.invoices, {
-			key, kind: 'upgrade', state: 'pending', due: upgrade.quote.due, grant: zero, refund: zero, settled: false
-		}]
-	});
+	return Response.json(view);
 }

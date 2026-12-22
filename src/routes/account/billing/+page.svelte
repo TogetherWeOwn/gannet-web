@@ -3,7 +3,7 @@
 	import Money from '#lib/Money.svelte';
 	import Scroll from '#lib/Scroll.svelte';
 	import Unreadable from '#lib/Unreadable.svelte';
-	import { invoiceKind, invoiceState, type Attempt, type Purchase } from '#lib/billing.ts';
+	import { invoiceKind, invoiceState, type Attempt, type Order, type Purchase } from '#lib/billing.ts';
 	import { usd, type TierId } from '#lib/contract.ts';
 	import { time } from '#lib/format.ts';
 	import type { PageProps } from './$types';
@@ -16,6 +16,13 @@
 	const stops = $derived([
 		data.state === 'owner' && data.billing.reload.enabled && 'turn off auto-reload', renews && 'cancel at renewal'
 	].filter(Boolean).join(' or '));
+	// What the account says about a checkout that this page did not pass on.
+	const asked = $derived.by(() => {
+		if (!result || !('asked' in result) || !('reference' in result) || typeof result.asked !== 'number' || data.state !== 'owner') return null;
+		if (data.billing.revision <= result.asked) return 'open';
+		const { reference } = result;
+		return data.billing.invoices.some((i) => i.key === reference) ? 'recorded' : 'refused';
+	});
 </script>
 
 <svelte:head><title>Billing · Gannet</title></svelte:head>
@@ -33,7 +40,24 @@
 	{/if}
 {/snippet}
 
-{#snippet checkout(p: Purchase, due: string, offset: string, grant: string, reclaim: string, key: string, revision: number | undefined, button: string)}
+{#snippet orders(list: Order[])}
+	<div data-testid="beside">
+		<h3>Check {list.length === 1 ? 'this order' : 'these orders'} first</h3>
+		<p>
+			If you are trying again because you saw no result, your purchase may be {list.length === 1 ? 'this order' : 'one of these orders'}.
+			Confirming adds another one. It does not replace {list.length === 1 ? 'it' : 'them'}.
+		</p>
+		<ul>
+			{#each list.slice(0, 5) as order (order.key)}
+				<li>{invoiceKind[order.kind]}, {usd(order.due)}, {invoiceState[order.state].toLowerCase()}. Reference <code>{order.key}</code></li>
+			{/each}
+		</ul>
+		{#if list.length > 5}<p>And {list.length - 5} more in the invoices below.</p>{/if}
+	</div>
+{/snippet}
+
+{#snippet checkout(p: Purchase, due: string, offset: string, grant: string, reclaim: string, key: string, revision: number | undefined, button: string, beside: Order[])}
+	{#if beside.length}{@render orders(beside)}{/if}
 	<form method="POST">
 		{@render context('checkout', key, revision)}
 		<input type="hidden" name="kind" value={p.kind} />
@@ -44,6 +68,10 @@
 		<input type="hidden" name="expected_offset" value={offset} />
 		<input type="hidden" name="expected_grant" value={grant} />
 		<input type="hidden" name="expected_reclaim" value={reclaim} />
+		<input type="hidden" name="beside" value={beside.map((order) => order.key).join()} />
+		{#if beside.length}
+			<label class="another"><input type="checkbox" name="another" value="yes" required /> I want another purchase besides {beside.length === 1 ? 'this order' : 'these orders'}</label>
+		{/if}
 		<button type="submit">{button}</button>
 	</form>
 {/snippet}
@@ -52,7 +80,7 @@
 	<a href={page.url.pathname + page.url.search} data-sveltekit-reload>{label}</a>
 {/snippet}
 
-{#snippet unresolved({ action, revision }: Attempt)}
+{#snippet unresolved({ action, revision }: Attempt, sendable = true)}
 	{@const p = action.purchase}
 	{@const seats = 'seats' in p ? p.seats + (p.seats === 1 ? ' seat' : ' seats') : ''}
 	<section class="panel" aria-labelledby="unresolved-{action.key}" data-testid="unresolved">
@@ -60,7 +88,7 @@
 		<p>{invoiceKind[p.kind]}{seats && ', ' + seats}, {usd(action.expected_due)} due. Reference <code>{action.key}</code></p>
 		<p>
 			Billing may have recorded it or not. {@render refresh('Check its status')} as often as you like. Checking changes nothing.
-			You do not have to retry. Until the result is clear, this page sends no other billing change{stops && ', except to ' + stops}.
+			{sendable ? 'You do not have to retry. ' : ''}Until the result is clear, this page sends no other billing change{stops && ', except to ' + stops}.
 		</p>
 		{#if stops}
 			<p>
@@ -70,26 +98,45 @@
 		{:else if data.state === 'unavailable'}
 			<p>To turn off auto-reload or cancel at renewal, refresh until billing can be read.</p>
 		{/if}
-		<h3>If you retry</h3>
-		<p>
-			{#if p.kind === 'remove_seats'}
-				This removes {seats} and {usd(action.expected_reclaim)} of monthly credit at once, without a payment.
-				{usd(action.expected_offset)} is credited toward future invoices.
-			{:else if p.kind === 'topup'}
-				This creates an unpaid invoice for {usd(action.expected_due)}. The wallet gets {usd(action.expected_grant)} only after payment.
+		{#if !sendable}
+			<p>
+				This build cannot verify that the checkout was sent before, so it does not send it while purchases are paused.
+				This browser keeps it, and you can retry it when purchases are back.
+			</p>
+		{:else}
+			<h3>If you retry</h3>
+			<p>
+				{#if p.kind === 'remove_seats'}
+					This removes {seats} and {usd(action.expected_reclaim)} of monthly credit at once, without a payment.
+					{usd(action.expected_offset)} is credited toward future invoices.
+				{:else if p.kind === 'topup'}
+					This creates an unpaid invoice for {usd(action.expected_due)}. The wallet gets {usd(action.expected_grant)} only after payment.
+				{:else}
+					This creates an unpaid invoice for {usd(action.expected_due)}. Your plan, seats and credit change only after payment.
+					You cannot change or cancel the plan until the payment processor confirms that this invoice is paid or can no longer be paid. Waiting alone does not end that.
+				{/if}
+				If billing already recorded this checkout, a retry changes nothing.
+			</p>
+			{#if 'unchecked' in data}
+				<p>To retry, refresh until billing can be read. This page must first compare this checkout with the orders of the account.</p>
 			{:else}
-				This creates an unpaid invoice for {usd(action.expected_due)}. Your plan, seats and credit change only after payment.
-				You cannot change or cancel the plan until the payment processor confirms that this invoice is paid or can no longer be paid. Waiting alone does not end that.
+				{@render checkout(p, action.expected_due, action.expected_offset, action.expected_grant, action.expected_reclaim, action.key, revision, 'Retry this checkout', data.state === 'owner' ? data.beside : [])}
 			{/if}
-			If billing already recorded this checkout, a retry changes nothing.
-		</p>
-		{@render checkout(p, action.expected_due, action.expected_offset, action.expected_grant, action.expected_reclaim, action.key, revision, 'Retry this checkout')}
+		{/if}
 	</section>
 {/snippet}
 
-{#snippet waiting(attempts: Attempt[])}
-	{#if attempts.length > 1}<p>Billing can record only one of these {attempts.length} checkouts.</p>{/if}
+{#snippet waiting(attempts: Attempt[], unverified: Attempt[] = [])}
+	{#if attempts.length + unverified.length > 1}<p>Billing can record only one of these {attempts.length + unverified.length} checkouts.</p>{/if}
 	{#each attempts as attempt (attempt.action.key)}{@render unresolved(attempt)}{/each}
+	{#each unverified as attempt (attempt.action.key)}{@render unresolved(attempt, false)}{/each}
+{/snippet}
+
+{#snippet unreadable()}
+	<p class="panel" data-testid="unreadable">
+		This browser has a checkout that this page cannot read, so it cannot say what became of it or send it again.
+		If billing recorded it, its invoice is on this page. Check the invoices before you buy it again.
+	</p>
 {/snippet}
 
 {#snippet updated(revision?: number)}
@@ -115,6 +162,13 @@
 	<p class="panel alert" role="alert">
 		{form.message}
 		{#if result && 'reference' in result && result.reference}<code>{result.reference}</code>{/if}
+		{#if asked === 'recorded'}
+			Billing recorded this checkout. Its invoice below shows the payment status.
+		{:else if asked === 'refused'}
+			Billing did not record this checkout before the account changed, and can no longer take it.
+		{:else if asked}
+			Billing has not recorded this checkout so far. Refresh billing before you buy it again.
+		{/if}
 	</p>
 {/if}
 
@@ -127,9 +181,10 @@
 		{@render refresh('Refresh billing')}
 	</p>
 	{@render updated(b.revision)}
-	{#if data.retry}
-		{@render waiting([data.retry, ...data.others])}
+	{#if data.retry || data.unverified}
+		{@render waiting([data.retry, ...data.others].filter((attempt) => attempt !== null), data.unverified)}
 	{/if}
+	{#if data.unreadable}{@render unreadable()}{/if}
 	{#if data.settled && (data.retry || !(result && 'accepted' in result && result.accepted === 'checkout'))}
 		<p class="panel" data-testid="settled">
 			{#if data.settled.recorded}
@@ -139,6 +194,17 @@
 				It changed nothing.
 			{/if}
 		</p>
+	{/if}
+	{#if data.untold.length && !(result && 'quote' in result)}
+		<section class="panel" aria-labelledby="untold" data-testid="untold">
+			<h2 id="untold">{data.untold.length === 1 ? 'An order waits' : 'Orders wait'} for payment</h2>
+			<p>This browser has no record of {data.untold.length === 1 ? 'it' : 'them'}. If you tried to buy this and saw no result, do not buy it again.</p>
+			<ul>
+				{#each data.untold as order (order.key)}
+					<li>{invoiceKind[order.kind]}, {usd(order.due)}. Reference <code>{order.key}</code></li>
+				{/each}
+			</ul>
+		</section>
 	{/if}
 	{#if b.review}
 		{@const disputed = b.invoices.filter((i) => i.disputed !== null)}
@@ -179,7 +245,7 @@
 			</dl>
 			<p>Credit and seats change only after confirmation. No real money moves.</p>
 			{#if p.kind === 'subscribe'}<p>You pay for the greater of active members and reserved seats.</p>{/if}
-			{@render checkout(p, q.due, q.offset, q.grant, q.reclaim, result.key, result.revision, 'Confirm test checkout')}
+			{@render checkout(p, q.due, q.offset, q.grant, q.reclaim, result.key, result.revision, 'Confirm test checkout', result.beside)}
 			{@render refresh('Back to billing')}
 		</section>
 	{:else if !data.retry && result && 'accepted' in result && result.accepted === 'checkout'}
@@ -344,7 +410,8 @@
 		{#if data.state === 'unavailable'}
 			{@render updated()}
 			<p role="alert" class="panel alert">Billing is unavailable. Refresh to check the latest balance and invoices.</p>
-			{#if data.retry}{@render waiting([data.retry, ...(data.others ?? [])])}{/if}
+			{#if data.retry || data.unverified}{@render waiting([data.retry, ...(data.others ?? [])].filter((attempt) => attempt !== undefined), data.unverified)}{/if}
+			{#if data.unreadable}{@render unreadable()}{/if}
 		{:else if data.state === 'incomplete'}
 			<Unreadable what="Billing amounts" required={data.required} failures={data.failures} />
 		{:else if data.balance}
@@ -379,5 +446,7 @@
 	label { display: grid; gap: 0.3rem; min-width: 0; }
 	select, input { max-width: 100%; min-width: 0; box-sizing: border-box; }
 	input { width: 10rem; }
+	.another { display: flex; align-items: center; flex-basis: 100%; }
+	.another input { width: auto; }
 	summary { color: var(--bad); padding: 0.75rem 0; cursor: pointer; }
 </style>

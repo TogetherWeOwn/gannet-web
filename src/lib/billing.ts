@@ -20,6 +20,9 @@ export type Action =
 // A checkout as it was sent, with the revision of its quote.
 export type Attempt = { action: Extract<Action, { op: 'checkout' }>; revision: number };
 
+// An order of the account that an owner should see before another purchase.
+export type Order = { key: string; kind: keyof typeof invoiceKind; state: keyof typeof invoiceState; due: Amount };
+
 export const invoiceKind = {
 	subscribe: 'Subscription',
 	add_seats: 'Add seats',

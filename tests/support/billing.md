@@ -35,6 +35,26 @@ not, the new revision means that Core can no longer take it, and the next readin
 Web reports such a change only if Core's answer shows it at a later revision and fits the
 open checkout. Any other answer is unknown, and the checkout stays open.
 
+A browser can also lose that cookie, or never get the answer that sets it. So a missing cookie
+proves nothing. The account does: it has every order that Core took. The second cookie,
+`gannet_orders_` and the account, has a short hash of each order that this browser was told
+about. Before a purchase, the quote names each order that waits for payment, and each one of the
+same kind that this browser was never told about. The owner checks them and ticks a box to buy
+another one. Both the quote and the checkout carry the names, and the server refuses a checkout
+without the list, or without the tick if the list has any. Core takes a checkout only at the
+revision of its quote, so no order can be missing from the list of a checkout that it takes. That
+needs no other request. Reloads, renewals, and failed or refunded orders are not named. The page
+also shows an order that waits for payment if this browser was never told about it.
+
+This cookie can only make the page ask more. Without it, or if a late answer puts an older list
+back, the page asks once more. It keeps the last 350 orders for 400 days. A purchase from another
+browser is asked about once in each browser. The page says when it finds a checkout cookie that it
+cannot read, and leaves the cookie for a build that can.
+
+A form can be on its way twice. So a refusal by this page never says that nothing was sent. It says
+that the page did not pass this copy on, and what the account shows about the checkout. A setting
+without an answer has no invoice, so the page sends the owner to the setting.
+
 Core takes one command for each revision. So a stop and a checkout that were sent at the same
 revision cannot both be recorded. If the answer to the stop also has the invoice, Web reports
 neither. The cookie keeps the name of each such stop that Core did not refuse. If the very next
@@ -57,12 +77,22 @@ and does not hold back other purchases, so it can sell the same thing again. Do 
 to it.
 
 Roll back to `npm run build:paused` instead. It is this source with purchases switched off. It
-reads the same cookies and offers each open checkout again, sends both stops, and refuses every
-other purchase, quote, downgrade and reload amount before a request, also from an older tab.
-Answers may cross the change in either direction. A form that the owner sends again after its
-first answer was lost for good is refused too, and names the reference to look for in the
-invoices. This build cannot replace a mistake in the cookies themselves, because both share them.
-An ordinary build sells as before.
+reads the same cookies, sends both stops, and refuses every other purchase, quote, downgrade and
+reload amount before a request, also from an older tab. Answers may cross the change in either
+direction. An owner can write any cookie, so an open checkout carries a proof that the selling build
+sent it. The proof is an HMAC of the cookie's text with `GANNET_BILLING_KEY`, under a prefix that no
+request to Core has. The paused build sends a checkout again only with that proof. It shows one
+without it, and keeps it for the selling build. That is a checkout of a build before the proof, or
+one from before a change of the key. Do not change the key during a pause. A form that the owner
+sends again after its first answer was lost for good is refused too, and names the reference to look
+for in the invoices. The proof names one checkout at one revision, so a copy of it can buy nothing
+else. This build cannot replace a mistake in the cookies themselves, because both share them.
+
+The selling build takes a checkout without the proof like a new one. It names the orders of the
+account beside it first. A form from a page that an earlier build served has no list of orders, so it
+is refused once, and the owner starts again from the page.
+
+A pause does not turn off auto-reload. If an owner left it on, Core still buys credit by itself.
 
 An owner does not have to retry. Nothing expires, and nothing can withdraw the checkout.
 Only Core can say that it will never take it, and it has no command for that. So the
@@ -80,7 +110,8 @@ In the test build, sign in as the first fictional team's owner and open
 [billing example](billing.json) expects $5 credit toward the invoice and $95 due.
 Confirm the test checkout and reload. One pending invoice remains with zero granted
 and $5 monthly balance. This test double records a pending reference per fictional
-team in memory. Stopping the runner discards it.
+team in memory. Stopping the runner discards it. Delete the `gannet_orders_` cookie and preview a
+top-up to see the page name that invoice first.
 
 The other browser examples use `billing=usd20` through `billing=usd2000`,
 `declines`, `settlement`, `refunded` and `review`. The two top-up previews use $200 and $10,000.

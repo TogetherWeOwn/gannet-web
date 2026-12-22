@@ -53,6 +53,35 @@ test('a $95 upgrade still awaits payment after reload. The $5 monthly balance is
 	await expect(page.getByTestId('billing').locator('data').first()).toHaveText('$5.00');
 });
 
+test('an order that this browser forgot is named before another purchase', async ({ page }) => {
+	await owner(page);
+	await page.goto(path + 'upgrade');
+	await page.getByRole('button', { name: 'Preview upgrade' }).click();
+	const key = await page.getByRole('region', { name: 'Review upgrade' }).locator('input[name=key]').inputValue();
+	await page.getByRole('button', { name: 'Confirm test checkout' }).click();
+	await expect(page.getByRole('status')).toContainText(key);
+	await page.goto(path + 'upgrade');
+	await expect(page.getByTestId('untold')).toHaveCount(0);
+	await page.context().clearCookies({ name: /^gannet_(orders|checkout)_/ });
+	await page.goto(path + 'upgrade');
+	await expect(page.getByTestId('untold')).toContainText(`Upgrade, $95.00. Reference ${key}`);
+	await page.getByLabel('Top-up in USD').fill('200');
+	await page.getByRole('button', { name: 'Preview top-up' }).click();
+	const quote = page.getByRole('region', { name: 'Review wallet top-up' });
+	await expect(quote.getByTestId('beside')).toContainText(`Upgrade, $95.00, awaiting payment. Reference ${key}`);
+	await expect(page.getByTestId('untold')).toHaveCount(0);
+	const axe = await new AxeBuilder({ page }).withTags(['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa', 'wcag22aa']).analyze();
+	expect(axe.violations).toEqual([]);
+	expect(await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth)).toBeLessThanOrEqual(0);
+	// The browser holds the form back until the owner says that this is another purchase.
+	const another = quote.getByLabel('I want another purchase besides this order');
+	await quote.getByRole('button', { name: 'Confirm test checkout' }).click();
+	await expect(another).toBeFocused();
+	await expect(quote.locator('form:invalid')).toHaveCount(1);
+	await another.check();
+	await expect(quote.locator('form:invalid')).toHaveCount(0);
+});
+
 test('a checkout with no answer keeps its reference through a refresh and is recorded once', async ({ page }) => {
 	await owner(page);
 	const older = await page.context().newPage();

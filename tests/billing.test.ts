@@ -35,7 +35,8 @@ function browser() {
 
 function page(reply: (request: Request) => Promise<Response>, fields: Record<string, string> = {}, role = 'owner', entry = grant, cookies = browser()) {
 	const env = { GANNET_ACCESS: JSON.stringify({ [digest]: entry }), GANNET_BILLING_KEY: testKey, GANNET_BILLING: { fetch: reply } };
-	const body = new URLSearchParams({ account: account.id, by: user.id, ...fields });
+	// The quote showed no earlier order beside the checkout.
+	const body = new URLSearchParams({ account: account.id, by: user.id, ...(fields.op === 'checkout' && { beside: '' }), ...fields });
 	const request = new Request(url, { method: 'POST', body });
 	return { url, request, cookies, platform: { env }, locals: { access: { account, user, role, session: ticket + '.' + account.core } } } as never;
 }
@@ -522,7 +523,7 @@ test('a stop of another revision than the open checkout may stand beside its inv
 		assert.deepEqual('settled' in after && after.settled, { key, recorded: true });
 		assert.equal(await send(lost), 503);
 		assert.equal(await send(lost, { ...stop, key: key.replace(/1$/, '3'), revision: '2' }), 503);
-		const [[name, { value, options }]] = cookies.held;
+		const [[name, { value, options }]] = [...cookies.held].filter(([name]) => name.startsWith('gannet_checkout_'));
 		cookies.held.set(name, { value: value.replace(user.id, 'someone'), options });
 		assert.equal(await send(lost), 503);
 		const own = await look(early);

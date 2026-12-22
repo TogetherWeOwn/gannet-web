@@ -1,112 +1,131 @@
 import './support/paused-build.ts';
 import assert from 'node:assert/strict';
-import { createHash } from 'node:crypto';
 import { test } from 'node:test';
-import type { Attempt } from '../src/lib/billing.ts';
-import { uncertain } from '../src/lib/server/billing.ts';
-import { actions, load } from '../src/routes/account/billing/+page.server.ts';
-import upgrade from './support/billing.json' with { type: 'json' };
+import { browser, core, due, id, secret, type Fields } from './support/billing-browser.ts';
 
-const ticket = 'e'.repeat(64);
-const digest = createHash('sha256').update(ticket).digest('hex');
-const url = new URL('https://web.example/account/billing');
-const zero = '0.000000000000', due = '200.000000000000';
-const id = (n: number) => '00000000-0000-4000-8000-' + String(n).padStart(12, '0');
-type Fields = Record<string, string>;
+const zero = '0.000000000000';
+const paused = await import('../src/routes/account/billing/+page.server.ts');
+// The selling build of the same source, beside it. The build constant is read when a module is loaded.
+(globalThis as { __GANNET_PURCHASES_PAUSED__?: boolean }).__GANNET_PURCHASES_PAUSED__ = false;
+const selling = await import('./support/selling-build.ts');
 
 const buy = (n: number): Fields => ({ op: 'checkout', key: id(n), revision: '2', kind: 'topup', amount: due,
-	expected_due: due, expected_offset: zero, expected_grant: '204.000000000000', expected_reclaim: zero });
-const shown = ({ key, revision, kind, amount, op, ...expected }: Fields) => ({ action: { op, key, purchase: { kind, amount }, ...expected }, revision: Number(revision) }) as Attempt;
+	expected_due: due, expected_offset: zero, expected_grant: '204.000000000000', expected_reclaim: zero, beside: '' });
+const shown = ({ key, revision, kind, amount, op, beside: _, ...expected }: Fields) => ({ action: { op, key, purchase: { kind, amount }, ...expected }, revision: Number(revision) });
 const refusedHere: Record<string, Fields> = {
 	'a quote': { op: 'quote', kind: 'topup', amount: '200.00' },
 	'a checkout': buy(7),
 	'a downgrade': { op: 'downgrade', key: id(7), revision: '2', tier: 'usd20' },
 	'a reload amount': { op: 'configure', key: id(7), revision: '2', amount: '10.00', cap: '50.00' }
 };
-
-// One browser of one owner. Core takes a new command only at the current revision, and a repeated one changes nothing.
-function owner() {
-	const state = { revision: 2, cancel: false, reload: true, bought: [] as string[] }, held = new Map<string, string>(), taken = new Set<string>();
-	const cookies = {
-		get: (name: string) => held.get(name),
-		getAll: () => [...held].map(([name, value]) => ({ name, value })),
-		set: (name: string, value: string) => void held.set(name, value),
-		delete: (name: string) => void held.delete(name)
-	};
-	const view = () => Response.json({
-		...upgrade, quote: null, stock: { ...upgrade.stock, revision: state.revision }, cancel_at_end: state.cancel,
-		reload: { ...upgrade.reload, enabled: state.reload, amount: '10.000000000000', cap: '50.000000000000' },
-		invoices: [...upgrade.invoices, ...state.bought.map((key) => ({ key, kind: 'topup', state: 'pending', due, grant: zero, refund: zero, settled: false }))]
-	});
-	return {
-		state, held,
-		// As the selling build leaves a checkout whose answer was lost.
-		left: (fields: Fields) => uncertain(cookies, 'team-one', 'owner-one').keep(shown(fields)),
-		async send(fields: Fields | null, { answers = true, reads = true } = {}) {
-			const sent: object[] = [];
-			const fetch = async (request: Request) => {
-				const { action, expected_revision } = await request.json() as { action: { op: string; key: string }; expected_revision?: number };
-				if (action.op === 'view') return reads ? view() : new Response(null, { status: 503 });
-				sent.push({ action, revision: expected_revision });
-				if (!answers) return new Response(null, { status: 503 });
-				if (taken.has(action.key)) return view();
-				if (expected_revision !== state.revision) return Response.json({ error: 'billing_conflict' }, { status: 409 });
-				taken.add(action.key);
-				state.revision++;
-				if (action.op === 'cancel') state.cancel = true;
-				else if (action.op === 'disable') state.reload = false;
-				else state.bought.push(action.key);
-				return view();
-			};
-			const grant = { user: 'owner-one', expires: Date.now() + 60_000, accounts: [{ id: upgrade.account, generation: '7' }] };
-			const event = {
-				url, cookies, request: new Request(url, { method: 'POST', body: new URLSearchParams({ account: 'team-one', by: 'owner-one', ...fields }) }),
-				platform: { env: { GANNET_ACCESS: JSON.stringify({ [digest]: grant }), GANNET_BILLING_KEY: 'synthetic-only-billing-test-vector', GANNET_BILLING: { fetch } } },
-				locals: { access: { account: { core: upgrade.account, id: 'team-one' }, user: { id: 'owner-one' }, role: 'owner', session: ticket + '.' + upgrade.account } }
-			} as never;
-			const result = fields && await actions.default(event), page = await load(event);
-			assert.ok(page.state === 'owner' || page.state === 'unavailable');
-			const failed = result && 'status' in result ? result : null;
-			return {
-				status: failed ? failed.status : 200, data: failed?.data as { message: string; reference?: string | null } | undefined, sent,
-				paused: 'paused' in page && page.paused, retry: ('retry' in page && page.retry) || null, settled: 'settled' in page ? page.settled : null
-			};
-		}
-	};
+// One browser and one Core, served by one build and then by the other.
+function owner(key: string | undefined = secret) {
+	const here = core(), sells = browser(selling, here, { key }), pauses = browser(paused, here, { key }, sells.held);
+	return { ...pauses, state: here.state, sells };
 }
 
 test('a paused build sends no new purchase or plan change', async () => {
 	for (const [name, fields] of Object.entries(refusedHere)) {
-		const { state, held, send } = owner(), { status, data, sent, paused } = await send(fields);
-		assert.deepEqual([status, sent, paused, state.revision, held.size], [409, [], true, 2, 0], name);
-		assert.match(data!.message, /^New purchases and plan changes are paused\. This change was not sent\./, name);
-		assert.equal(data!.reference, fields.op === 'checkout' ? fields.key : null, name);
+		const { state, held, send } = owner(), { status, data, sent, page } = await send(fields);
+		assert.deepEqual([status, sent, page.paused, state.revision, held.size], [409, [], true, 2, 0], name);
+		assert.match(String(data.message), /^New purchases and plan changes are paused/, name);
+		// The selling build may still work on an earlier copy of it, so the page does not say that it was never sent.
+		assert.doesNotMatch(String(data.message), /not sent/, name);
+		assert.equal(data.reference, fields.op === 'checkout' ? fields.key : null, name);
 	}
 });
 
 test('a paused build offers the checkouts that the selling build left, and records each once', async () => {
-	const { state, held, left, send } = owner(), a = buy(1);
-	left(a);
-	assert.deepEqual((await send(null)).retry, shown(a));
-	assert.deepEqual((await send(null, { reads: false })).retry, shown(a));
+	const { state, sells, send } = owner(), a = buy(1);
+	await sells.send(a, { fate: 'lost before Core' });
+	assert.deepEqual((await send(null)).page.retry, shown(a));
+	assert.deepEqual((await send(null, { reads: false })).page.retry, shown(a));
 	for (const fields of [...Object.values(refusedHere), { ...a, amount: '10000.000000000000' }]) {
-		const { status, data, sent, retry } = await send(fields);
-		assert.deepEqual([status, sent, data!.reference, retry], [409, [], a.key, shown(a)]);
+		const { status, data, sent, page } = await send(fields);
+		assert.deepEqual([status, sent, data.reference, page.retry], [409, [], a.key, shown(a)]);
 	}
-	const lost = await send(a, { answers: false });
-	assert.deepEqual([lost.status, lost.sent, lost.retry], [503, [shown(a)], shown(a)]);
+	const lost = await send(a, { fate: 'lost before Core' });
+	assert.deepEqual([lost.status, lost.sent.length, lost.page.retry], [503, 1, shown(a)]);
 	const recorded = await send(a);
-	assert.deepEqual([recorded.status, recorded.sent, recorded.settled, held.size], [200, [shown(a)], { key: a.key, recorded: true }, 0]);
+	assert.deepEqual([recorded.status, recorded.sent, recorded.page.settled], [200, lost.sent, { key: a.key, recorded: true }]);
 	// The same form from an older tab is another purchase now, and is refused without being sent.
-	assert.deepEqual([(await send(a)).sent, state.bought], [[], [a.key]]);
+	assert.deepEqual([(await send(a)).sent, state.orders.length], [[], 1]);
 });
 
 test('a paused build sends both stops, also beside an open checkout', async () => {
 	for (const open of [false, true]) for (const op of ['cancel', 'disable']) {
-		const { state, held, left, send } = owner(), a = buy(1);
-		if (open) left(a);
-		const { status, sent, settled } = await send({ op, key: id(9), revision: '2' });
+		const { state, sells, send } = owner(), a = buy(1);
+		if (open) await sells.send(a, { fate: 'lost before Core' });
+		const { status, sent, page } = await send({ op, key: id(9), revision: '2' });
 		assert.deepEqual([status, sent.length, op === 'cancel' ? state.cancel : !state.reload], [200, 1, true]);
-		assert.deepEqual([settled, held.size, state.bought], [open ? { key: a.key, recorded: false } : null, 0, []]);
+		assert.deepEqual([page.settled, page.retry, state.orders], [open ? { key: a.key, recorded: false } : null, null, []]);
 	}
+});
+
+// The browser of the owner is not evidence by itself. Only the selling build can say that it sent a checkout.
+const written = (fields: Fields, extra: Fields = {}) => new URLSearchParams({ account: 'team-one', by: 'owner-one', ...fields, ...extra }).toString();
+const forgeries: Record<string, (left: string) => string> = {
+	'written by hand': () => written(buy(1)),
+	'with a made-up proof': () => written(buy(1), { proof: 'A'.repeat(43) }),
+	'with an empty proof': () => written(buy(1), { proof: '' }),
+	'with another amount': (left) => left.replace('amount=200', 'amount=900'),
+	'with another revision': (left) => left.replace('revision=1', 'revision=2'),
+	'with the proof of another checkout': (left) => written(buy(1), { proof: new URLSearchParams(left).get('proof') ?? '' })
+};
+for (const [name, forge] of Object.entries(forgeries)) test(`a paused build does not send a checkout ${name}`, async () => {
+	const { state, held, sells, send } = owner();
+	state.revision = 1;
+	await sells.send({ ...buy(2), revision: '1' }, { fate: 'lost before Core' });
+	const [[cookie, left]] = held;
+	state.revision = 2;
+	held.clear();
+	held.set(cookie, forge(left));
+	const fields = Object.fromEntries(new URLSearchParams(forge(left))), { page } = await send(null);
+	assert.equal(page.retry, null);
+	const { status, sent } = await send(fields);
+	assert.deepEqual([status, sent, state.orders], [409, [], []]);
+	// Both stops still work beside it.
+	assert.equal((await send({ op: 'disable', key: id(9), revision: '2' })).status, 200);
+});
+
+test('a paused build keeps a checkout that it cannot verify, and the selling build offers it again', async () => {
+	const { state, held, send, sells } = owner(), a = buy(1);
+	held.set('gannet_checkout_team-one+1-x', written(a));
+	const { page } = await send(null);
+	assert.deepEqual([page.retry, page.unverified], [null, [shown(a)]]);
+	const { data } = await send({ ...refusedHere['a quote'] });
+	assert.equal(data.reference, a.key);
+	assert.deepEqual((await sells.send(null)).page.retry, shown(a));
+	assert.equal((await sells.send(a, { fate: 'lost before Core' })).status, 503);
+	// Now the selling build has sent it, so the paused build does too.
+	assert.deepEqual((await send(null)).page.retry, shown(a));
+	assert.equal((await send(a)).status, 200);
+	assert.equal(state.orders.length, 1);
+});
+
+test('a paused build settles a recorded checkout by reading, with and without a proof', async () => {
+	for (const proof of [true, false]) {
+		const { held, send, sells } = owner(), a = buy(1);
+		await sells.send(a, { fate: 'lost after Core', reads: false });
+		if (!proof) for (const [name] of held) held.set(name, written(a));
+		assert.deepEqual((await send(null)).page.settled, { key: a.key, recorded: true });
+		assert.equal((await send(null)).page.retry, null);
+	}
+});
+
+test('without a key, or with another one, nothing is verified', async () => {
+	const a = buy(1), here = core(), sells = browser(selling, here);
+	await sells.send(a, { fate: 'lost before Core' });
+	const rotated = browser(paused, here, { key: 'another-synthetic-billing-test-vector' }, sells.held);
+	const { page } = await rotated.send(null);
+	assert.deepEqual([page.retry, page.unverified], [null, [shown(a)]]);
+	assert.deepEqual([(await rotated.send(a)).status, here.state.orders], [409, []]);
+});
+
+test('an earlier build reads what this one saved', async () => {
+	const { held, sells } = owner(), a = buy(1);
+	await sells.send(a, { fate: 'lost before Core' });
+	const [[name, value]] = held, fields = new URLSearchParams(value);
+	assert.match(name, /^gannet_checkout_team-one\+\d+-/);
+	for (const [field, was] of Object.entries({ account: 'team-one', by: 'owner-one', ...a })) if (field !== 'beside') assert.deepEqual(fields.getAll(field), [was]);
 });
