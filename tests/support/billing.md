@@ -36,20 +36,38 @@ Web reports such a change only if Core's answer shows it at a later revision and
 open checkout. Any other answer is unknown, and the checkout stays open.
 
 A browser can also lose that cookie, or never get the answer that sets it. So a missing cookie
-proves nothing. The account does: it has every order that Core took. The second cookie,
-`gannet_orders_` and the account, has a short hash of each order that this browser was told
-about. Before a purchase, the quote names each order that waits for payment, and each one of the
-same kind that this browser was never told about. The owner checks them and ticks a box to buy
-another one. Both the quote and the checkout carry the names, and the server refuses a checkout
-without the list, or without the tick if the list has any. Core takes a checkout only at the
-revision of its quote, so no order can be missing from the list of a checkout that it takes. That
-needs no other request. Reloads, renewals, and failed or refunded orders are not named. The page
-also shows an order that waits for payment if this browser was never told about it.
+proves nothing. The account does: it has every order that Core took. Before a purchase, the quote
+names each order that waits for payment, and each other one of the same kind that the owner has not
+yet chosen to buy beside. The owner checks them and ticks a box to buy another one. Both the quote
+and the checkout carry the names, and the server refuses a checkout without the list, or without the
+tick if the list has any. Core takes a checkout only at the revision of its quote, so no order can be
+missing from the list of a checkout that it takes. That needs no other request. The page also shows
+each order that waits for payment.
 
-This cookie can only make the page ask more. Without it, or if a late answer puts an older list
-back, the page asks once more. It keeps the last 350 orders for 400 days. A purchase from another
-browser is asked about once in each browser. The page says when it finds a checkout cookie that it
-cannot read, and leaves the cookie for a build that can.
+Only that tick counts as the owner's word. An answer does not, because its headers and their cookies
+arrive before its page. The connection can break in between, the owner can close the tab, and a
+browser loads a page in advance when the pointer rests on a link. None of that shows that somebody
+read anything. A page that was read is not enough either. It may have said that an order waits for
+payment, and the payment came later. So an owner who buys the same kind again on purpose ticks the
+box each time.
+
+The second cookie, `gannet_orders_` and the account, has a short hash of each order that a ticked
+checkout named. It keeps the last 350 for 400 days. Without it, or if a late answer puts an older list
+back, the page asks once more. A purchase from another browser is asked about once in each browser. An
+earlier build wrote the orders that it had answered into the same cookie. This build hashes another
+text, so it does not count them.
+
+Core still takes a late payment for a top-up whose payment failed, and then adds its credit. So a
+failed top-up is named before another one, and the page says why. The mark covers an order in that
+state only. If an order fails after the tick, or is paid after it was ticked as failed, the page names
+it again. Core does not fulfill another kind of order after a failed payment, so those are not named.
+Neither are reloads, renewals and refunded orders.
+
+What became of a checkout is news too, and any reading can be one that nobody sees. So the reading
+that settles a checkout moves it to a third cookie, `gannet_settled_`, the account and the reference.
+Every page shows it until the owner sends a form from a page that shows it. If there are several, a
+recorded checkout comes first. The page says when it finds a checkout cookie that it cannot read, and
+leaves the cookie for a build that can.
 
 A form can be on its way twice. So a refusal by this page never says that nothing was sent. It says
 that the page did not pass this copy on, and what the account shows about the checkout. A setting
@@ -89,8 +107,9 @@ for in the invoices. The proof names one checkout at one revision, so a copy of 
 else. This build cannot replace a mistake in the cookies themselves, because both share them.
 
 The selling build takes a checkout without the proof like a new one. It names the orders of the
-account beside it first. A form from a page that an earlier build served has no list of orders, so it
-is refused once, and the owner starts again from the page.
+account beside it first. A form from a page that an earlier build served has no list of orders, or one
+that leaves some out. It has no `named` field, so it is refused once, and the owner starts again from
+the page.
 
 A pause does not turn off auto-reload. If an owner left it on, Core still buys credit by itself.
 
@@ -110,11 +129,12 @@ In the test build, sign in as the first fictional team's owner and open
 [billing example](billing.json) expects $5 credit toward the invoice and $95 due.
 Confirm the test checkout and reload. One pending invoice remains with zero granted
 and $5 monthly balance. This test double records a pending reference per fictional
-team in memory. Stopping the runner discards it. Delete the `gannet_orders_` cookie and preview a
-top-up to see the page name that invoice first.
+team in memory. Stopping the runner discards it. Preview a top-up to see the page name that invoice
+first.
 
 The other browser examples use `billing=usd20` through `billing=usd2000`,
-`declines`, `settlement`, `refunded` and `review`. The two top-up previews use $200 and $10,000.
+`declines`, `declined`, `settlement`, `refunded` and `review`. `declined` has a top-up whose payment
+failed. The two top-up previews use $200 and $10,000.
 These fixtures reproduce the approved CommerceProof examples for display.
 They make no processor or service calls. Keep the paired gateway, owner session,
 signed processor events and deployed reconciliation open until verified together.

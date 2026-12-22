@@ -53,23 +53,21 @@ test('a $95 upgrade still awaits payment after reload. The $5 monthly balance is
 	await expect(page.getByTestId('billing').locator('data').first()).toHaveText('$5.00');
 });
 
-test('an order that this browser forgot is named before another purchase', async ({ page }) => {
+test('an order that waits for payment is named before another purchase, also when its page was seen', async ({ page }) => {
 	await owner(page);
 	await page.goto(path + 'upgrade');
 	await page.getByRole('button', { name: 'Preview upgrade' }).click();
 	const key = await page.getByRole('region', { name: 'Review upgrade' }).locator('input[name=key]').inputValue();
 	await page.getByRole('button', { name: 'Confirm test checkout' }).click();
 	await expect(page.getByRole('status')).toContainText(key);
+	await expect(page.getByTestId('unpaid')).toHaveCount(0);
 	await page.goto(path + 'upgrade');
-	await expect(page.getByTestId('untold')).toHaveCount(0);
-	await page.context().clearCookies({ name: /^gannet_(orders|checkout)_/ });
-	await page.goto(path + 'upgrade');
-	await expect(page.getByTestId('untold')).toContainText(`Upgrade, $95.00. Reference ${key}`);
+	await expect(page.getByTestId('unpaid')).toContainText(`Upgrade, $95.00. Reference ${key}`);
 	await page.getByLabel('Top-up in USD').fill('200');
 	await page.getByRole('button', { name: 'Preview top-up' }).click();
 	const quote = page.getByRole('region', { name: 'Review wallet top-up' });
 	await expect(quote.getByTestId('beside')).toContainText(`Upgrade, $95.00, awaiting payment. Reference ${key}`);
-	await expect(page.getByTestId('untold')).toHaveCount(0);
+	await expect(page.getByTestId('unpaid')).toHaveCount(0);
 	const axe = await new AxeBuilder({ page }).withTags(['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa', 'wcag22aa']).analyze();
 	expect(axe.violations).toEqual([]);
 	expect(await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth)).toBeLessThanOrEqual(0);
@@ -80,6 +78,77 @@ test('an order that this browser forgot is named before another purchase', async
 	await expect(quote.locator('form:invalid')).toHaveCount(1);
 	await another.check();
 	await expect(quote.locator('form:invalid')).toHaveCount(0);
+});
+
+test('a declined top-up is named before another one, and the page says that a late payment still buys it', async ({ page }) => {
+	await owner(page);
+	await page.goto(path + 'declined');
+	await expect(page.getByRole('row').filter({ hasText: 'late' })).toContainText('Payment failed');
+	await page.getByLabel('Top-up in USD').fill('200');
+	await page.getByRole('button', { name: 'Preview top-up' }).click();
+	const quote = page.getByRole('region', { name: 'Review wallet top-up' });
+	await expect(quote.getByTestId('beside')).toContainText('Wallet top-up, $200.00, payment failed. Reference late');
+	await expect(quote.getByTestId('beside')).toContainText('Billing still accepts a late payment for a top-up whose payment failed.');
+	await expect(quote.locator('form:invalid')).toHaveCount(1);
+	const axe = await new AxeBuilder({ page }).withTags(['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa', 'wcag22aa']).analyze();
+	expect(axe.violations).toEqual([]);
+	expect(await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth)).toBeLessThanOrEqual(0);
+});
+
+test('a page that names the orders again asks again, also after the owner went back to it', async ({ page }) => {
+	await owner(page);
+	await page.goto(path + 'declined');
+	await page.getByLabel('Top-up in USD').fill('200');
+	await page.getByRole('button', { name: 'Preview top-up' }).click();
+	// The same checkout as an earlier build kept it. Its retry is on a page that the browser can load again.
+	const confirm = page.locator('form').filter({ has: page.getByRole('button', { name: 'Confirm test checkout' }) });
+	const fields = await confirm.evaluate((form: HTMLFormElement) => [...new FormData(form)] as [string, string][]);
+	const { account } = Object.fromEntries(fields);
+	await page.context().addCookies([{
+		name: `gannet_checkout_${account}+1-${crypto.randomUUID()}`, value: new URLSearchParams(fields.filter(([name]) => name !== 'named')).toString(),
+		domain: 'localhost', path: '/account/billing'
+	}]);
+	await page.goto(path + 'declined');
+	const another = page.getByLabel('I want another purchase besides this order');
+	await another.check();
+	await page.goto('/pricing');
+	await page.goBack();
+	await expect(page.getByTestId('beside')).toContainText('Reference late');
+	await expect(another).not.toBeChecked();
+});
+
+test('what became of a checkout stays on the page after readings that nobody saw', async ({ page, isMobile }) => {
+	await owner(page);
+	await page.goto(path + 'interrupted');
+	const stop = page.locator('form').filter({ has: page.getByRole('button', { name: 'Disable auto-reload' }) });
+	const fields = Object.fromEntries(await stop.evaluate((form: HTMLFormElement) => [...new FormData(form)] as [string, string][]));
+	await page.getByRole('button', { name: 'Preview upgrade' }).click();
+	const key = await page.getByRole('region', { name: 'Review upgrade' }).locator('input[name=key]').inputValue();
+	await page.getByRole('button', { name: 'Confirm test checkout' }).click();
+	await expect(page.getByRole('alert')).toContainText('The result is unknown');
+	// Billing takes the stop first, so it can no longer take the checkout. The answer says so, and no page shows it.
+	const answer = await page.request.post(path + 'interrupted', { form: fields, headers: { origin: new URL(page.url()).origin, accept: 'text/html' } });
+	expect([answer.status(), await answer.text()]).toEqual([200, expect.stringContaining('did not record checkout')]);
+	await page.goto('/account');
+	if (!isMobile) {
+		// The owner points at a link and leaves it. The browser has then loaded the page in advance.
+		const link = page.getByRole('link', { name: 'Billing', exact: true });
+		await link.evaluate((a: HTMLAnchorElement, href) => { a.href = href; }, path + 'interrupted');
+		await Promise.all([page.waitForResponse((response) => response.url().includes('/account/billing/__data.json')), link.hover()]);
+		await page.mouse.move(0, 0);
+	}
+	const settled = page.getByTestId('settled');
+	for (const tab of [page, await page.context().newPage(), page]) {
+		await tab.goto(path + 'interrupted');
+		await expect(tab.getByTestId('settled')).toContainText('did not record checkout ' + key);
+	}
+	// A form that the owner sends from this page shows that somebody read it.
+	await page.getByLabel('Top-up in USD').fill('200');
+	await page.getByRole('button', { name: 'Preview top-up' }).click();
+	await expect(page.getByTestId('quote')).toBeVisible();
+	await expect(settled).toHaveCount(0);
+	await page.goto(path + 'interrupted');
+	await expect(settled).toHaveCount(0);
 });
 
 test('a checkout with no answer keeps its reference through a refresh and is recorded once', async ({ page }) => {

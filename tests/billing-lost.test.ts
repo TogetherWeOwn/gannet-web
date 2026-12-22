@@ -39,14 +39,14 @@ for (const [what, [kind, more]] of Object.entries(purchases)) for (const [how, l
 	});
 }
 
-test('an order that waits for payment and that this browser was never told about is named on the page', async () => {
+test('an order that waits for payment is named on the page until the owner chooses to buy beside it', async () => {
 	const here = browser(page), { form } = await here.quote(...topup);
 	await losses['its cookies are cleared'](here, form);
 	const { page: shown } = await here.send(null);
-	assert.deepEqual(keys(shown.untold), [form.key]);
-	const told = browser(page, here.core), { form: own } = await told.quote(...topup);
-	assert.equal((await told.send({ ...own, another: 'yes' })).status, 200);
-	assert.deepEqual(keys((await told.send(null)).page.untold), []);
+	assert.deepEqual(keys(shown.unpaid), [form.key]);
+	const { form: own } = await here.quote(...topup);
+	assert.equal((await here.send({ ...own, another: 'yes' })).status, 200);
+	assert.deepEqual(keys((await here.send(null)).page.unpaid), [own.key]);
 });
 
 test('an order is named until its owner chooses to buy beside it, and an order that waits for payment every time', async () => {
@@ -140,16 +140,15 @@ test('a checkout that an earlier build left is compared with the orders of the a
 	await here.send(first);
 	here.core.pay(first.key);
 	const { form } = await here.quote(...topup);
-	await here.send(form, { fate: 'lost before Core' });
-	// An earlier build made no proof, and kept no list of what it told the owner.
+	await here.send({ ...form, another: 'yes' }, { fate: 'lost before Core' });
+	// An earlier build made no proof, and did not keep what the owner chose.
 	for (const [name, value] of here.held) if (name.startsWith('gannet_orders_')) here.held.delete(name); else here.held.set(name, value.replace(/&proof=.*/, ''));
 	const { page: { retry, beside } } = await here.send(null);
 	assert.deepEqual([(retry as { action: { key: string } }).action.key, keys(beside)], [form.key, [first.key]]);
 	// Without a reading there is nothing to compare it with.
 	assert.equal((await here.send(null, { reads: false })).page.unchecked, true);
-	const retried = { ...form, beside: first.key };
-	assert.deepEqual([(await here.send(retried)).status, state.orders.length], [409, 1]);
-	assert.deepEqual([(await here.send({ ...retried, another: 'yes' })).status, state.orders.length], [200, 2]);
+	assert.deepEqual([(await here.send(form)).status, state.orders.length], [409, 1]);
+	assert.deepEqual([(await here.send({ ...form, another: 'yes' })).status, state.orders.length], [200, 2]);
 });
 
 test('reloads, refunded orders and seats whose payment failed are not shown as earlier purchases', async () => {
@@ -159,7 +158,7 @@ test('reloads, refunded orders and seats whose payment failed are not shown as e
 	}
 	assert.deepEqual((await here.quote(...topup)).beside, []);
 	assert.deepEqual((await here.quote(...purchases['an added seat'])).beside, []);
-	assert.deepEqual((await here.send(null)).page.untold, []);
+	assert.deepEqual((await here.send(null)).page.unpaid, []);
 });
 
 test('what one owner chose says nothing about another one in the same browser', async () => {

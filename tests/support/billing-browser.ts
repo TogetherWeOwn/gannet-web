@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
+import { named, type Order } from '../../src/lib/billing.ts';
 import upgrade from './billing.json' with { type: 'json' };
 
 // The owner page over a small Core, with browsers that keep their cookies. Import paused-build.ts before the page to get the paused build.
@@ -48,6 +49,8 @@ export function browser({ actions, load }: Page, here = core(), { user = 'owner-
 		set: (name: string, value: string) => void held.set(name, value),
 		delete: (name: string) => void held.delete(name)
 	};
+	// Each form carries the news of the page that it is on.
+	let news = '';
 	async function send(fields: Fields | null, { fate = 'answered', reads = true }: { fate?: Fate; reads?: boolean } = {}) {
 		const sent: string[] = [];
 		const fetch = async (request: Request) => {
@@ -59,23 +62,24 @@ export function browser({ actions, load }: Page, here = core(), { user = 'owner-
 		};
 		const grant = { user, expires: Date.now() + 60_000, accounts: [{ id: upgrade.account, generation: '7' }] };
 		const event = {
-			url, cookies, request: new Request(url, { method: 'POST', body: new URLSearchParams({ account: 'team-one', by: user, ...fields }) }),
+			url, cookies, request: new Request(url, { method: 'POST', body: new URLSearchParams({ account: 'team-one', by: user, settled: news, ...fields }) }),
 			platform: { env: { GANNET_ACCESS: JSON.stringify({ [digest]: grant }), GANNET_BILLING_KEY: key, GANNET_BILLING: { fetch } } },
 			locals: { access: { account: { core: upgrade.account, id: 'team-one' }, user: { id: user }, role: 'owner', session: ticket + '.' + upgrade.account } }
 		} as never;
 		const result = (fields && await actions.default(event)) as { status?: number; data?: Record<string, unknown> } & Record<string, unknown> | null;
 		const page = await load(event) as Record<string, unknown>;
 		assert.ok(page.state === 'owner' || page.state === 'unavailable');
+		news = (page.settled as { key: string } | null | undefined)?.key ?? '';
 		return { status: result?.status ?? 200, data: result?.data ?? result ?? {}, sent, page };
 	}
 	return {
 		core: here, held, send,
 		// Preview and confirmation as the page sends them. `another` is the box that the owner ticks beside an earlier order.
 		async quote(kind: string, more: Fields) {
-			const { data } = await send({ op: 'quote', kind, ...more }), beside = (data.beside ?? []) as { key: string }[];
+			const { data } = await send({ op: 'quote', kind, ...more }), beside = (data.beside ?? []) as Order[];
 			const { due: expected_due, offset, grant, reclaim } = data.quote as Fields;
 			const form: Fields = { op: 'checkout', key: String(data.key), revision: String(data.revision), kind, ...more, ...('amount' in more && { amount: expected_due }),
-				expected_due, expected_offset: offset, expected_grant: grant, expected_reclaim: reclaim, beside: beside.map((order) => order.key).join() };
+				expected_due, expected_offset: offset, expected_grant: grant, expected_reclaim: reclaim, named: beside.map(named).join() };
 			return { form, beside: beside.map((order) => order.key) };
 		}
 	};

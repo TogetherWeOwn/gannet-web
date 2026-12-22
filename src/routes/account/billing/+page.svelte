@@ -3,7 +3,7 @@
 	import Money from '#lib/Money.svelte';
 	import Scroll from '#lib/Scroll.svelte';
 	import Unreadable from '#lib/Unreadable.svelte';
-	import { invoiceKind, invoiceState, type Attempt, type Order, type Purchase } from '#lib/billing.ts';
+	import { invoiceKind, invoiceState, named, type Attempt, type Order, type Purchase } from '#lib/billing.ts';
 	import { usd, type TierId } from '#lib/contract.ts';
 	import { time } from '#lib/format.ts';
 	import type { PageProps } from './$types';
@@ -16,6 +16,9 @@
 	const stops = $derived([
 		data.state === 'owner' && data.billing.reload.enabled && 'turn off auto-reload', renews && 'cancel at renewal'
 	].filter(Boolean).join(' or '));
+	// The checkout that this page answers for. No other notice repeats it.
+	const recorded = $derived(data.state === 'owner' && !data.retry && !data.billing.review && result && 'accepted' in result && result.accepted === 'checkout' ? result.key : null);
+	const unpaid = $derived(data.state === 'owner' ? data.unpaid.filter(({ key }) => key !== recorded && key !== data.settled?.key) : []);
 	// What the account says about a checkout that this page did not pass on.
 	const asked = $derived.by(() => {
 		if (!result || !('asked' in result) || !('reference' in result) || typeof result.asked !== 'number' || data.state !== 'owner') return null;
@@ -34,6 +37,7 @@
 	<input type="hidden" name="op" value={op} />
 	<input type="hidden" name="account" value={data.account.id} />
 	<input type="hidden" name="by" value={data.user.id} />
+	{#if data.state === 'owner' && data.settled}<input type="hidden" name="settled" value={data.settled.key} />{/if}
 	{#if key}
 		<input type="hidden" name="key" value={key} />
 		<input type="hidden" name="revision" value={revision} />
@@ -47,12 +51,14 @@
 			If you are trying again because you saw no result, your purchase may be {list.length === 1 ? 'this order' : 'one of these orders'}.
 			Confirming adds another one. It does not replace {list.length === 1 ? 'it' : 'them'}.
 		</p>
+		{#if list.some((order) => order.state === 'failed')}
+			<p>Billing still accepts a late payment for a top-up whose payment failed. If one arrives, you have paid for that top-up too.</p>
+		{/if}
 		<ul>
-			{#each list.slice(0, 5) as order (order.key)}
+			{#each list as order (order.key)}
 				<li>{invoiceKind[order.kind]}, {usd(order.due)}, {invoiceState[order.state].toLowerCase()}. Reference <code>{order.key}</code></li>
 			{/each}
 		</ul>
-		{#if list.length > 5}<p>And {list.length - 5} more in the invoices below.</p>{/if}
 	</div>
 {/snippet}
 
@@ -68,9 +74,9 @@
 		<input type="hidden" name="expected_offset" value={offset} />
 		<input type="hidden" name="expected_grant" value={grant} />
 		<input type="hidden" name="expected_reclaim" value={reclaim} />
-		<input type="hidden" name="beside" value={beside.map((order) => order.key).join()} />
+		<input type="hidden" name="named" value={beside.map(named).join()} />
 		{#if beside.length}
-			<label class="another"><input type="checkbox" name="another" value="yes" required /> I want another purchase besides {beside.length === 1 ? 'this order' : 'these orders'}</label>
+			<label class="another"><input type="checkbox" name="another" value="yes" required autocomplete="off" /> I want another purchase besides {beside.length === 1 ? 'this order' : 'these orders'}</label>
 		{/if}
 		<button type="submit">{button}</button>
 	</form>
@@ -185,7 +191,7 @@
 		{@render waiting([data.retry, ...data.others].filter((attempt) => attempt !== null), data.unverified)}
 	{/if}
 	{#if data.unreadable}{@render unreadable()}{/if}
-	{#if data.settled && (data.retry || !(result && 'accepted' in result && result.accepted === 'checkout'))}
+	{#if data.settled && data.settled.key !== recorded}
 		<p class="panel" data-testid="settled">
 			{#if data.settled.recorded}
 				Billing recorded checkout <code>{data.settled.key}</code>. Its invoice below shows the payment status.
@@ -195,12 +201,12 @@
 			{/if}
 		</p>
 	{/if}
-	{#if data.untold.length && !(result && 'quote' in result)}
-		<section class="panel" aria-labelledby="untold" data-testid="untold">
-			<h2 id="untold">{data.untold.length === 1 ? 'An order waits' : 'Orders wait'} for payment</h2>
-			<p>This browser has no record of {data.untold.length === 1 ? 'it' : 'them'}. If you tried to buy this and saw no result, do not buy it again.</p>
+	{#if unpaid.length && !(result && 'quote' in result)}
+		<section class="panel" aria-labelledby="unpaid" data-testid="unpaid">
+			<h2 id="unpaid">{unpaid.length === 1 ? 'An order waits' : 'Orders wait'} for payment</h2>
+			<p>If you tried to buy this and saw no result, do not buy it again.</p>
 			<ul>
-				{#each data.untold as order (order.key)}
+				{#each unpaid as order (order.key)}
 					<li>{invoiceKind[order.kind]}, {usd(order.due)}. Reference <code>{order.key}</code></li>
 				{/each}
 			</ul>
@@ -248,8 +254,8 @@
 			{@render checkout(p, q.due, q.offset, q.grant, q.reclaim, result.key, result.revision, 'Confirm test checkout', result.beside)}
 			{@render refresh('Back to billing')}
 		</section>
-	{:else if !data.retry && result && 'accepted' in result && result.accepted === 'checkout'}
-		<p class="panel" role="status">Checkout recorded. Check invoice <code>{result.key}</code> for payment status.</p>
+	{:else if recorded}
+		<p class="panel" role="status">Checkout recorded. Check invoice <code>{recorded}</code> for payment status.</p>
 	{/if}
 
 	<div class="summary" data-testid="billing">

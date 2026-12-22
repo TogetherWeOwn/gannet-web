@@ -10,8 +10,8 @@ const paused = await import('../src/routes/account/billing/+page.server.ts');
 const selling = await import('./support/selling-build.ts');
 
 const buy = (n: number): Fields => ({ op: 'checkout', key: id(n), revision: '2', kind: 'topup', amount: due,
-	expected_due: due, expected_offset: zero, expected_grant: '204.000000000000', expected_reclaim: zero, beside: '' });
-const shown = ({ key, revision, kind, amount, op, beside: _, ...expected }: Fields) => ({ action: { op, key, purchase: { kind, amount }, ...expected }, revision: Number(revision) });
+	expected_due: due, expected_offset: zero, expected_grant: '204.000000000000', expected_reclaim: zero, named: '' });
+const shown = ({ key, revision, kind, amount, op, named: _, ...expected }: Fields) => ({ action: { op, key, purchase: { kind, amount }, ...expected }, revision: Number(revision) });
 const refusedHere: Record<string, Fields> = {
 	'a quote': { op: 'quote', kind: 'topup', amount: '200.00' },
 	'a checkout': buy(7),
@@ -138,5 +138,5 @@ test('an earlier build reads what this one saved', async () => {
 	await sells.send(a, { fate: 'lost before Core' });
 	const [[name, value]] = held, fields = new URLSearchParams(value);
 	assert.match(name, /^gannet_checkout_team-one\+\d+-/);
-	for (const [field, was] of Object.entries({ account: 'team-one', by: 'owner-one', ...a })) if (field !== 'beside') assert.deepEqual(fields.getAll(field), [was]);
+	for (const [field, was] of Object.entries({ account: 'team-one', by: 'owner-one', ...a })) if (field !== 'named') assert.deepEqual(fields.getAll(field), [was]);
 });

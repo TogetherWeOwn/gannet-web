@@ -18,6 +18,8 @@ export function example(world: string, account: string, name: string, action: Ac
 		reload: { ...upgrade.reload, enabled: name === 'interrupted' && !ended.has('disable') },
 		invoices: key ? [...upgrade.invoices, {
 			key, kind: 'upgrade', state: 'pending', due: upgrade.quote.due, grant: zero, refund: zero, settled: false
+		}] : name === 'declined' ? [...upgrade.invoices, {
+			key: 'late', kind: 'topup', state: 'failed', due: '200.000000000000', grant: zero, refund: zero, settled: false
 		}] : upgrade.invoices
 	};
 	const plan = replay.find(p => p.tier === name);
@@ -79,7 +81,7 @@ export function example(world: string, account: string, name: string, action: Ac
 			...view, reload: { ...view.reload, amount: '200.000000000000', cap: '400.000000000000', declines: 3 }
 		});
 	}
-	if (name !== 'upgrade' && name !== 'interrupted') return refuse();
+	if (name !== 'upgrade' && name !== 'interrupted' && name !== 'declined') return refuse();
 	if (action.op === 'quote' || action.op === 'checkout') {
 		const p = action.purchase;
 		if (p.kind === 'topup' && action.op === 'quote') {
@@ -87,7 +89,7 @@ export function example(world: string, account: string, name: string, action: Ac
 				: p.amount === '10000.000000000000' ? '12500.000000000000' : null;
 			if (grant) return Response.json({ ...view, quote: { bill: p.amount, offset: zero, due: p.amount, grant, reclaim: zero } });
 		}
-		if (p.kind !== 'upgrade' || p.tier !== 'usd100') return refuse();
+		if (name === 'declined' || p.kind !== 'upgrade' || p.tier !== 'usd100') return refuse();
 		if (action.op === 'quote') return Response.json({ ...view, quote: upgrade.quote });
 		if (key === action.key) return Response.json(view);
 		if (key || revision !== view.stock.revision || action.expected_due !== upgrade.quote.due

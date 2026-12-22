@@ -14,7 +14,7 @@ type Fate = 'answered' | 'lost before Core' | 'lost after Core';
 
 const buy = (n: number, revision: number): Fields => ({ op: 'checkout', key: id(n), revision: String(revision), kind: 'topup', amount: due,
 	expected_due: due, expected_offset: zero, expected_grant: '204.000000000000', expected_reclaim: zero });
-// The open checkouts that a browser keeps. Another cookie has the orders that its owner was told about.
+// The open checkouts that a browser keeps. Other cookies have what its owner chose and has not seen yet.
 const checkouts = (held: Map<string, string>) => [...held.keys()].filter((name) => name.startsWith('gannet_checkout_')).length;
 const stop = (op: string, n: number, revision: number): Fields => ({ op, key: id(n), revision: String(revision) });
 
@@ -45,6 +45,8 @@ function core() {
 // One browser with any number of tabs. A request carries the cookies of the moment it is sent, and its answer changes the
 // cookies of the browser only when it arrives.
 function browser(here = core(), account = 'team-one', user = 'owner-one', held = new Map<string, string>()) {
+	// Each form carries the news of the page that this browser showed last.
+	let news = '';
 	async function send(fields: Fields | null, { fate = 'answered', reads = true, view = here.view }: { fate?: Fate; reads?: boolean; view?: () => object } = {}) {
 		const carried = new Map(held), changes: (() => void)[] = [], sent: string[] = [];
 		const cookies = {
@@ -66,13 +68,14 @@ function browser(here = core(), account = 'team-one', user = 'owner-one', held =
 		};
 		const grant = { user, expires: Date.now() + 60_000, accounts: [{ id: upgrade.account, generation: '7' }] };
 		const event = {
-			url, cookies, request: new Request(url, { method: 'POST', body: new URLSearchParams({ account, by: user, ...(fields?.op === 'checkout' && { beside: '' }), ...fields }) }),
+			url, cookies, request: new Request(url, { method: 'POST', body: new URLSearchParams({ account, by: user, ...(fields?.op === 'checkout' && { named: '' }), settled: news, ...fields }) }),
 			platform: { env: { GANNET_ACCESS: JSON.stringify({ [digest]: grant }), GANNET_BILLING_KEY: 'synthetic-only-billing-test-vector', GANNET_BILLING: { fetch } } },
 			locals: { access: { account: { core: upgrade.account, id: account }, user: { id: user }, role: 'owner', session: ticket + '.' + upgrade.account } }
 		} as never;
 		const result = fields && await actions.default(event);
 		const page = await load(event);
 		assert.ok(page.state === 'owner' || page.state === 'unavailable');
+		news = ('settled' in page && page.settled?.key) || '';
 		return {
 			status: result && 'status' in result ? result.status : 200, sent, page, retry: ('retry' in page && page.retry) || null,
 			others: ('others' in page && page.others) || [], settled: 'settled' in page ? page.settled : null, arrive: () => changes.splice(0).forEach((change) => change())
@@ -138,7 +141,8 @@ for (const [name, request] of Object.entries(earlier)) test(`a late answer to ${
 		assert.deepEqual([again.status, again.sent, again.settled], [200, first.sent, { key: id(2), recorded: true }], at);
 		if (arrives === 'after B') late.arrive();
 		const last = await now(null);
-		if (last.settled) assert.deepEqual(last.settled, a, at);
+		// The news of B stays until the owner sends a form from that page. A late answer can bring back the news of A.
+		assert.ok([a, { key: id(2), recorded: true }].some(({ key, recorded }) => last.settled?.key === key && last.settled.recorded === recorded), at);
 		assert.equal(checkouts(held), 0, at);
 		assert.deepEqual(core.state.bought, took ? [id(1), id(2)] : [id(2)], at);
 	}
