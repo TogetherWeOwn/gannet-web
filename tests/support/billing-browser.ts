@@ -18,7 +18,9 @@ export const id = (n: number) => '00000000-0000-4000-8000-' + String(n).padStart
 
 // Core takes a new command only at the current revision, and each one that it takes adds one. A repeated one changes nothing.
 export function core() {
-	const state = { revision: 2, cancel: false, reload: true, orders: [] as { key: string; kind: string; state: string; due: string }[], taken: new Set<string>() };
+	const state = { revision: 2, cancel: false, reload: true, orders: [] as { key: string; kind: string; state: string; due: string }[], taken: new Set<string>(),
+		// What each order bought. Core keeps it, and its answer does not have it.
+		bought: new Map<string, Fields>() };
 	const view = () => ({
 		...upgrade, quote: null as object | null, stock: { ...upgrade.stock, revision: state.revision }, cancel_at_end: state.cancel,
 		reload: { ...upgrade.reload, enabled: state.reload, amount: '10.000000000000', cap: '50.000000000000' },
@@ -29,7 +31,7 @@ export function core() {
 		state, view,
 		// Core takes a late payment for a declined top-up, so `pay` works after `decline`.
 		pay: move('paid'), decline: move('failed'), refund: move('refunded'),
-		answer({ action, expected_revision }: { action: { op: string; key: string; purchase: { kind: string; amount?: string }; expected_due: string }; expected_revision?: number }) {
+		answer({ action, expected_revision }: { action: { op: string; key: string; purchase: Fields; expected_due: string }; expected_revision?: number }) {
 			const bill = action.purchase?.amount ?? zero;
 			if (action.op === 'quote') return Response.json({ ...view(), quote: { bill, offset: zero, due: bill, grant: zero, reclaim: zero } });
 			if (action.op === 'view' || state.taken.has(action.key)) return Response.json(view());
@@ -38,7 +40,7 @@ export function core() {
 			state.revision++;
 			if (action.op === 'cancel') state.cancel = true;
 			else if (action.op === 'disable') state.reload = false;
-			else if (action.op === 'checkout') state.orders.push({ key: action.key, kind: action.purchase.kind, state: action.purchase.kind === 'remove_seats' ? 'paid' : 'pending', due: action.expected_due });
+			else if (action.op === 'checkout') state.bought.set(action.key, action.purchase) && state.orders.push({ key: action.key, kind: action.purchase.kind, state: action.purchase.kind === 'remove_seats' ? 'paid' : 'pending', due: action.expected_due });
 			return Response.json(view());
 		}
 	};
@@ -81,7 +83,7 @@ export function browser({ actions, load }: Page, here = core(), { user = 'owner-
 			const { data } = await send({ op: 'quote', kind, ...more }), beside = (data.beside ?? []) as Order[];
 			const { due: expected_due, offset, grant, reclaim } = data.quote as Fields;
 			const form: Fields = { op: 'checkout', key: String(data.key), revision: String(data.revision), kind, ...more, ...('amount' in more && { amount: expected_due }),
-				expected_due, expected_offset: offset, expected_grant: grant, expected_reclaim: reclaim, [list]: beside.map(named).join() };
+				expected_due, expected_offset: offset, expected_grant: grant, expected_reclaim: reclaim, [list]: beside.map(named).join(), ...(data.seal ? { seal: String(data.seal) } : {}) };
 			return { form, beside: beside.map((order) => order.key) };
 		}
 	};

@@ -2,8 +2,8 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import * as page from '../src/routes/account/billing/+page.server.ts';
 import type { Attempt } from '../src/lib/billing.ts';
-import { list } from './support/billing-browser.ts';
-import { histories, start, steps, type End, type What } from './support/billing-buyer.ts';
+import { list, type Fields } from './support/billing-browser.ts';
+import { histories, kinds, start, steps, type End, type What } from './support/billing-buyer.ts';
 
 // Each case is written as what an owner decides and what happens to the account. The orders that it should give follow from the decisions alone.
 const directions: [What, What][] = [['topup', 'seat'], ['seat', 'topup']];
@@ -44,7 +44,7 @@ for (const what of ['topup', 'seat'] as What[]) for (const end of ['moved', 'los
 }
 
 // The other purchase is a top-up as well, so its order is the last one of the kind. The page has to name the order of the same amount too.
-const amounts: [What, What][] = [['topup', 'small'], ['small', 'topup']], written = { topup: '$200 top-up', small: '$50 top-up', seat: 'seat' };
+const amounts: ['topup' | 'small', 'topup' | 'small'][] = [['topup', 'small'], ['small', 'topup']], written = { topup: '$200 top-up', small: '$50 top-up', seat: 'seat' };
 
 for (const [first, other] of amounts) for (const end of ['answered', 'moved', 'lost before Core', 'lost after Core', 'gone'] as End[]) {
 	test(`a tick for a ${written[other]} ${end === 'moved' ? 'that Core refused' : `whose request was ${end}`} does not hide a lost ${written[first]}`, async () => {
@@ -191,6 +191,82 @@ test('a tick stops counting when the order that it was given for is refunded or 
 		assert.deepEqual(await tries(what, 'the same'), { asked: [orders[0].key], status: 409, bought: 0 }, `${what} ${end}`);
 		assert.deepEqual(judge(), []);
 	}
+});
+
+// Stories about purchases that can be made more than once. `wants` is what the owner wants in the end, and it is written before any page is read.
+// The first purchase is made and its confirmation is lost. The next ones are made on purpose and confirmed. Then the owner, who never learned of
+// the first one, tries it again. That is not another wish. Only the last step of each test is one more on purpose.
+const lost: Record<string, { first: What; then: What[]; wants: Fields[] }> = {
+	'one seat before two': { first: 'seat', then: ['pair'], wants: [{ kind: 'add_seats', seats: '1' }, { kind: 'add_seats', seats: '2' }] },
+	'two seats before one': { first: 'pair', then: ['seat'], wants: [{ kind: 'add_seats', seats: '2' }, { kind: 'add_seats', seats: '1' }] },
+	'one seat before one more': { first: 'seat', then: ['seat'], wants: [{ kind: 'add_seats', seats: '1' }, { kind: 'add_seats', seats: '1' }] },
+	'one removed seat before two': { first: 'removal', then: ['removals'], wants: [{ kind: 'remove_seats', seats: '1' }, { kind: 'remove_seats', seats: '2' }] },
+	'a $200 top-up before another one': { first: 'topup', then: ['topup'], wants: [{ kind: 'topup', amount: '200' }, { kind: 'topup', amount: '200' }] },
+	'a $200 top-up before two more and one for $50': {
+		first: 'topup', then: ['topup', 'small', 'topup'],
+		wants: [{ kind: 'topup', amount: '200' }, { kind: 'topup', amount: '200' }, { kind: 'topup', amount: '50' }, { kind: 'topup', amount: '200' }]
+	},
+	'an upgrade before another one': { first: 'upgrade', then: ['upgrade'], wants: [{ kind: 'upgrade', tier: 'usd100' }, { kind: 'upgrade', tier: 'usd100' }] },
+	'a subscription before another one': { first: 'subscription', then: ['subscription'], wants: [{ kind: 'subscribe', tier: 'usd20', seats: '1' }, { kind: 'subscribe', tier: 'usd20', seats: '1' }] }
+};
+// What Core has, in the words of `wants`. An answer of Core has no number of seats, so this comes from its own records.
+const has = ({ core: { state } }: ReturnType<typeof start>) => state.orders.map(({ key }) => Object.fromEntries(Object.entries(state.bought.get(key)!).map(([name, value]) => [name, String(name === 'amount' ? parseFloat(value) : value)])));
+
+for (const [name, { first, then, wants }] of Object.entries(lost)) test(`${name}, lost and then forgotten: the owner can find it, stop, or buy exactly one more`, async () => {
+	const owner = start(page), { here, core, orders, tries, judge } = owner, pay = () => { for (const { key, state } of orders) if (state === 'pending') core.pay(key); };
+	assert.equal((await tries(first, 'the same', 'gone')).bought, 1);
+	pay();
+	for (const what of then) { assert.equal((await tries(what, 'another')).bought, 1); pay(); }
+	assert.deepEqual(has(owner), wants);
+	// Every order of the kind is there with its price, state and reference. The one that the owner cannot explain is the lost one.
+	const before = orders.map(({ key }) => key), again = await tries(first, 1);
+	assert.deepEqual([again.asked.toSorted(), again.status, again.bought], [before.toSorted(), 409, 0]);
+	assert.deepEqual(has(owner), wants);
+	const { page: left } = await here.send(null);
+	assert.deepEqual([left.retry, has(owner)], [null, wants]);
+	assert.equal((await tries(first, 'another')).bought, 1);
+	assert.deepEqual(has(owner), [...wants, wants[0]]);
+	assert.deepEqual(judge(), []);
+});
+
+test('a long history hides no order, and one tick buys once', async () => {
+	const { here, core, orders } = start(page), [kind, more] = kinds.topup, count = 400;
+	for (let n = 0; n < count; n++) orders.push({ key: `order-${n}`, kind: n % 8 ? 'topup' : 'add_seats', state: 'paid', due: `${n % 2 ? 200 : 75}.000000000000` });
+	core.state.revision += count;
+	const { form, beside } = await here.quote(kind, more), alike = orders.filter(({ due }) => due.startsWith('200')).map(({ key }) => key);
+	// The orders that this purchase may repeat come first.
+	assert.deepEqual(beside.slice(0, alike.length), alike);
+	assert.deepEqual(beside.toSorted(), orders.filter((order) => order.kind === 'topup').map(({ key }) => key).sort());
+	assert.deepEqual([(await here.send(form)).status, orders.length], [409, count]);
+	for (let n = 1; n <= 2; n++) assert.deepEqual([(await here.send({ ...form, another: 'yes' })).status, orders.length], [200, count + 1]);
+	assert.ok(new URLSearchParams(form).toString().length < 50 * count);
+	// No answer stores the orders in the browser, so a long history cannot make a request too large.
+	assert.ok([...here.held].join().length < 1000);
+});
+
+test('a tick counts only with the whole list of its own quote', async () => {
+	const { here, core, orders, tries } = start(page);
+	for (const what of ['topup', 'topup', 'small'] as What[]) { await tries(what, 'another'); core.pay(orders.at(-1)!.key); }
+	const old = (await here.quote('topup', { amount: '200.00' })).form;
+	await tries('seat', 'another');
+	core.pay(orders.at(-1)!.key);
+	const { form } = await here.quote('topup', { amount: '200.00' }), other = (await here.quote('topup', { amount: '75.00' })).form, named = form[list].split(',');
+	assert.equal(named.length, 3);
+	const { [list]: _, ...bare } = form, { seal: __, ...unsealed } = form;
+	const said: Record<string, Fields> = {
+		'no list': bare, 'an empty list': { ...form, [list]: '' }, 'no proof of the list': unsealed, 'an empty list without a proof': { ...unsealed, [list]: '' },
+		...Object.fromEntries(named.map((key, n) => [`a list without order ${n + 1}`, { ...form, [list]: named.filter((name) => name !== key).join() }])),
+		'the list of an older quote': { ...form, [list]: old[list], seal: old.seal ?? '' }, 'an older quote with the new revision': { ...old, revision: form.revision },
+		'the list of another amount': { ...form, seal: other.seal ?? '' }, 'a made-up proof': { ...form, seal: 'A'.repeat(43) }
+	};
+	for (const [how, fields] of Object.entries(said)) {
+		const { status, sent } = await here.send({ ...fields, another: 'yes' });
+		assert.deepEqual([status, sent, orders.length], [409, [], 4], how);
+	}
+	// The older quote is whole, and Core has moved on since.
+	assert.deepEqual([(await here.send({ ...old, another: 'yes' })).status, orders.length], [409, 4]);
+	assert.deepEqual([(await here.send({ ...form, another: 'no' })).status, orders.length], [409, 4]);
+	assert.deepEqual([(await here.send({ ...form, another: 'yes' })).status, orders.length], [200, 5]);
 });
 
 // Whatever is lost, refused, paid, refunded or cleared in between, Core must not sell one wish twice, and must not sell beside an order of the same
