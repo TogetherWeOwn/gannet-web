@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import * as page from '../src/routes/account/billing/+page.server.ts';
 import type { Attempt } from '../src/lib/billing.ts';
-import { list, type Fields } from './support/billing-browser.ts';
+import { list, sealed, type Fields } from './support/billing-browser.ts';
 import { histories, kinds, start, steps, type End, type What } from './support/billing-buyer.ts';
 
 // Each case is written as what an owner decides and what happens to the account. The orders that it should give follow from the decisions alone.
@@ -261,7 +261,8 @@ test('a tick counts only with the whole list of its own quote', async () => {
 		'no list': bare, 'an empty list': { ...form, [list]: '' }, 'no proof of the list': unsealed, 'an empty list without a proof': { ...unsealed, [list]: '' },
 		...Object.fromEntries(named.map((key, n) => [`a list without order ${n + 1}`, { ...form, [list]: named.filter((name) => name !== key).join() }])),
 		'the list of an older quote': { ...form, [list]: old[list], seal: old.seal ?? '' }, 'an older quote with the new revision': { ...old, revision: form.revision },
-		'the list of another amount': { ...form, seal: other.seal ?? '' }, 'a made-up proof': { ...form, seal: 'A'.repeat(43) }
+		'the list of another amount': { ...form, seal: other.seal ?? '' }, 'a made-up proof': { ...form, seal: 'A'.repeat(43) },
+		'a proof for another account': sealed(form, { account: 'team-two' }), 'a proof for another owner': sealed(form, { by: 'owner-two' }), 'a proof with another key': sealed(form, { key: 'x'.repeat(32) })
 	};
 	for (const [how, fields] of Object.entries(said)) {
 		const { status, sent } = await here.send({ ...fields, another: 'yes' });
