@@ -4,7 +4,7 @@ import { named, type Order } from '../../src/lib/billing.ts';
 import upgrade from './billing.json' with { type: 'json' };
 
 // The owner page over a small Core, with browsers that keep their cookies. Import paused-build.ts before the page to get the paused build.
-type Page = typeof import('../../src/routes/account/billing/+page.server.ts');
+export type Page = typeof import('../../src/routes/account/billing/+page.server.ts');
 export type Fields = Record<string, string>;
 export type Fate = 'answered' | 'lost before Core' | 'lost after Core';
 
@@ -12,6 +12,8 @@ const ticket = 'e'.repeat(64), digest = createHash('sha256').update(ticket).dige
 const url = new URL('https://web.example/account/billing');
 const zero = '0.000000000000';
 export const due = '200.000000000000', secret = 'synthetic-only-billing-test-vector';
+// The hidden field with the orders that a quote named.
+export const list = 'named';
 export const id = (n: number) => '00000000-0000-4000-8000-' + String(n).padStart(12, '0');
 
 // Core takes a new command only at the current revision, and each one that it takes adds one. A repeated one changes nothing.
@@ -26,7 +28,7 @@ export function core() {
 	return {
 		state, view,
 		// Core takes a late payment for a declined top-up, so `pay` works after `decline`.
-		pay: move('paid'), decline: move('failed'),
+		pay: move('paid'), decline: move('failed'), refund: move('refunded'),
 		answer({ action, expected_revision }: { action: { op: string; key: string; purchase: { kind: string; amount?: string }; expected_due: string }; expected_revision?: number }) {
 			const bill = action.purchase?.amount ?? zero;
 			if (action.op === 'quote') return Response.json({ ...view(), quote: { bill, offset: zero, due: bill, grant: zero, reclaim: zero } });
@@ -79,7 +81,7 @@ export function browser({ actions, load }: Page, here = core(), { user = 'owner-
 			const { data } = await send({ op: 'quote', kind, ...more }), beside = (data.beside ?? []) as Order[];
 			const { due: expected_due, offset, grant, reclaim } = data.quote as Fields;
 			const form: Fields = { op: 'checkout', key: String(data.key), revision: String(data.revision), kind, ...more, ...('amount' in more && { amount: expected_due }),
-				expected_due, expected_offset: offset, expected_grant: grant, expected_reclaim: reclaim, named: beside.map(named).join() };
+				expected_due, expected_offset: offset, expected_grant: grant, expected_reclaim: reclaim, [list]: beside.map(named).join() };
 			return { form, beside: beside.map((order) => order.key) };
 		}
 	};
