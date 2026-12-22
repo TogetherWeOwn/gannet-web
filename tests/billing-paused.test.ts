@@ -2,7 +2,7 @@ import './support/paused-build.ts';
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { createHmac } from 'node:crypto';
-import { browser, core, due, id, secret, type Fields } from './support/billing-browser.ts';
+import { browser, core, due, id, sealed, secret, type Fields } from './support/billing-browser.ts';
 
 const zero = '0.000000000000';
 const paused = await import('../src/routes/account/billing/+page.server.ts');
@@ -10,9 +10,9 @@ const paused = await import('../src/routes/account/billing/+page.server.ts');
 (globalThis as { __GANNET_PURCHASES_PAUSED__?: boolean }).__GANNET_PURCHASES_PAUSED__ = false;
 const selling = await import('./support/selling-build.ts');
 
-const buy = (n: number): Fields => ({ op: 'checkout', key: id(n), revision: '2', kind: 'topup', amount: due,
-	expected_due: due, expected_offset: zero, expected_grant: '204.000000000000', expected_reclaim: zero, shown: '' });
-const shown = ({ key, revision, kind, amount, op, shown: _, ...expected }: Fields) => ({ action: { op, key, purchase: { kind, amount }, ...expected }, revision: Number(revision) });
+const buy = (n: number, revision = '2', shown = ''): Fields => sealed({ op: 'checkout', key: id(n), revision, kind: 'topup', amount: due,
+	expected_due: due, expected_offset: zero, expected_grant: '204.000000000000', expected_reclaim: zero, shown });
+const shown = ({ key, revision, kind, amount, op, shown: _, seal: __, ...expected }: Fields) => ({ action: { op, key, purchase: { kind, amount }, ...expected }, revision: Number(revision) });
 const refusedHere: Record<string, Fields> = {
 	'a quote': { op: 'quote', kind: 'topup', amount: '200.00' },
 	'a checkout': buy(7),
@@ -87,7 +87,7 @@ const forgeries: Record<string, (left: string) => string> = {
 for (const [name, forge] of Object.entries(forgeries)) test(`a paused build does not send a checkout ${name}`, async () => {
 	const { state, held, sells, send } = owner();
 	state.revision = 1;
-	await sells.send({ ...buy(2), revision: '1' }, { fate: 'lost before Core' });
+	await sells.send(buy(2, '1'), { fate: 'lost before Core' });
 	const [[cookie, left]] = held;
 	state.revision = 2;
 	held.clear();
@@ -117,7 +117,7 @@ test('a paused build keeps a checkout that it cannot verify, and the selling bui
 
 test('a paused build sends a checkout of the build before this one, and first names an order that its quote could have left out', async () => {
 	for (const had of [false, true]) {
-		const { state, held, sells, send } = owner(), a = { ...buy(1), revision: had ? '4' : '2' };
+		const { state, held, sells, send } = owner(), a = buy(1, had ? '4' : '2');
 		if (had) {
 			const { form } = await sells.quote('topup', { amount: '200.00' });
 			await sells.send(form);
@@ -128,7 +128,7 @@ test('a paused build sends a checkout of the build before this one, and first na
 		const { page } = await send(null), beside = (page.beside as { key: string }[]).map(({ key }) => key);
 		assert.deepEqual([page.retry, beside], [shown(a), had ? [state.orders[0].key] : []]);
 		assert.equal((await send(null, { reads: false })).page.unchecked, true);
-		const form = { ...a, shown: beside.join() };
+		const form: Fields = { ...a, shown: beside.join(), seal: (page.seals as Fields)[a.key] };
 		if (had) assert.deepEqual([(await send(form)).status, state.orders.length], [409, 1]);
 		assert.deepEqual([(await send({ ...form, ...(had && { another: 'yes' }) })).status, state.orders.length], [200, had ? 2 : 1]);
 	}
@@ -158,5 +158,5 @@ test('an earlier build reads what this one saved', async () => {
 	await sells.send(a, { fate: 'lost before Core' });
 	const [[name, value]] = held, fields = new URLSearchParams(value);
 	assert.match(name, /^gannet_checkout_team-one\+\d+-/);
-	for (const [field, was] of Object.entries({ account: 'team-one', by: 'owner-one', ...a })) if (field !== 'shown') assert.deepEqual(fields.getAll(field), [was]);
+	for (const [field, was] of Object.entries({ account: 'team-one', by: 'owner-one', ...a })) if (field !== 'shown' && field !== 'seal') assert.deepEqual(fields.getAll(field), [was]);
 });

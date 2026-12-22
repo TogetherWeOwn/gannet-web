@@ -1,5 +1,5 @@
 import { browser, list, type Fate, type Fields, type Page } from './billing-browser.ts';
-import { named, type Attempt, type Order } from '../../src/lib/billing.ts';
+import type { Attempt, Order } from '../../src/lib/billing.ts';
 
 // An owner who decides, over the small Core of billing-browser.ts. Each call says what the owner wants before any page is read: the last wish of a
 // kind once more, because the owner does not know that it was bought, or one more on purpose. The owner ticks the box for a purchase on purpose. For an
@@ -46,7 +46,7 @@ export function buyer(here: ReturnType<typeof browser>) {
 				// The page offers one checkout again and sells nothing else. It stays the purchase that it was.
 				if (will === 'another') return { status: 0, bought: 0, asked: [] };
 				const { action: { purchase, ...action }, revision } = retry, asked = page.beside as Order[];
-				const form = Object.fromEntries(Object.entries({ ...purchase, ...action, revision, [list]: asked.map(named).join(), ...(page.seals as Fields)?.[action.key] && { seal: (page.seals as Fields)[action.key] } }).map(([name, value]) => [name, String(value)]));
+				const form = Object.fromEntries(Object.entries({ ...purchase, ...action, revision, [list]: asked.map(({ key }) => key).join(), seal: (page.seals as Fields)[action.key] ?? '' }).map(([name, value]) => [name, String(value)]));
 				return { ...await click(form, wishOf.get(action.key)!, false, asked.map(({ key }) => key), end), asked: asked.map(({ key }) => key) };
 			}
 			const fresh = will === 'another' || !wishes.has(what);

@@ -4,6 +4,7 @@ import { test } from 'node:test';
 import { readBilling } from '../src/lib/server/billing.ts';
 import { resolveTicket } from '../src/lib/server/gateway.ts';
 import { actions, load } from '../src/routes/account/billing/+page.server.ts';
+import { sealed, unread } from './support/billing-browser.ts';
 import upgrade from './support/billing.json' with { type: 'json' };
 import { outcome } from './support/core.ts';
 
@@ -36,7 +37,7 @@ function browser() {
 function page(reply: (request: Request) => Promise<Response>, fields: Record<string, string> = {}, role = 'owner', entry = grant, cookies = browser()) {
 	const env = { GANNET_ACCESS: JSON.stringify({ [digest]: entry }), GANNET_BILLING_KEY: testKey, GANNET_BILLING: { fetch: reply } };
 	// The quote showed no earlier order beside the checkout.
-	const body = new URLSearchParams({ account: account.id, by: user.id, ...(fields.op === 'checkout' && { shown: '' }), ...fields });
+	const body = new URLSearchParams({ account: account.id, by: user.id, ...(fields.op === 'checkout' ? sealed(fields) : fields) });
 	const request = new Request(url, { method: 'POST', body });
 	return { url, request, cookies, platform: { env }, locals: { access: { account, user, role, session: ticket + '.' + account.core } } } as never;
 }
@@ -200,7 +201,7 @@ test('an uncertain checkout survives a refresh until it is recorded or the accou
 	assert.deepEqual([options.httpOnly, options.sameSite, options.path], [true, 'lax', '/account/billing']);
 	// A failed read of the account proves nothing about the checkout, and the page still names it.
 	for (const failed of [lost, async () => new Response(null, { status: 504 })]) {
-		assert.deepEqual(await load(page(failed, {}, 'owner', grant, cookies)), { state: 'unavailable', retry: { action: attempt, revision: 2 } });
+		assert.deepEqual(await load(page(failed, {}, 'owner', grant, cookies)), unread({ action: attempt, revision: 2 }));
 	}
 	assert.deepEqual(await open(), { action: attempt, revision: 2 });
 	// Another account or owner in this browser never sees it, and does not lose it.
@@ -257,7 +258,7 @@ test('a reading that contradicts an open checkout decides nothing, shows nothing
 			// The same reading as an answer to the retry proves nothing either.
 			assert.equal(await here.send(async () => Response.json(reading)), 503, name);
 			const shown = await load(page(async () => Response.json(reading), {}, 'owner', grant, here.cookies));
-			assert.deepEqual(shown, { state: 'unavailable', retry: { action: attempt, revision: 2 } }, name);
+			assert.deepEqual(shown, unread({ action: attempt, revision: 2 }), name);
 			assert.deepEqual(await here.open(), { action: attempt, revision: 2 }, name);
 			await end(here);
 			assert.equal(await here.open(), null, name);
@@ -323,7 +324,7 @@ for (const { revision, invoiced, answer, refresh } of proofs) {
 				continue;
 			}
 			if (refresh === 'open') assert.ok('settled' in result && result.settled === null);
-			else assert.deepEqual(result, { state: 'unavailable', retry: original });
+			else assert.deepEqual(result, unread(original));
 
 			// Nothing was lost. The same checkout can be sent again, and the first later account with its invoice settles it.
 			assert.deepEqual(await again.open(), original);
@@ -487,7 +488,7 @@ test('an account that shows the open checkout and a stop of the same revision se
 			// Refreshes and exact retries that get the same account change nothing. Each retry is the original, byte for byte.
 			const sent: string[] = [];
 			for (let i = 0; i < 2; i++) {
-				assert.deepEqual(await here.look(both), { state: 'unavailable', retry: kept }, at);
+				assert.deepEqual(await here.look(both), unread(kept), at);
 				const retried = await actions.default(page(async (request) => { sent.push(await request.text()); return Response.json(both); }, original, 'owner', grant, here.cookies));
 				assert.ok('status' in retried && retried.status === 503 && 'reference' in retried.data && retried.data.reference === key, at);
 			}

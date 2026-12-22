@@ -1,7 +1,7 @@
 import { openapi } from '@gannet/contract';
 import type { Cookies } from '@sveltejs/kit';
 import { seatsFrom, type Amount } from '../contract.ts';
-import { invoiceKind, invoiceState, named, type Action, type Attempt, type Order, type Purchase } from '../billing.ts';
+import { invoiceKind, invoiceState, type Action, type Attempt, type Order, type Purchase } from '../billing.ts';
 import { sameAmount } from '../computer-fee.ts';
 import {
 	createBillingClient, createBillingReader, invalid, parseAmount, parseTier, type BillingBindings
@@ -156,51 +156,50 @@ export function command(form: FormData, account: string, by: string): Action {
 
 type Jar = Pick<Cookies, 'get' | 'set' | 'delete'> & Partial<Pick<Cookies, 'getAll'>>;
 const encode = (text: string) => new TextEncoder().encode(text);
-const hex = (buffer: ArrayBuffer) => Array.from(new Uint8Array(buffer), (b) => b.toString(16).padStart(2, '0')).join('');
 
-// What the owner ticked: a short hash of the checkout that had the box, and one of an order that the page named there. A tick speaks for that
-// checkout alone, so it counts only while the account has the order of that checkout, and only for orders of the same kind. The page then
-// names the newer order instead. An answer never adds a tick: its headers arrive before its page, and a browser loads pages that nobody opens.
-// Losing this cookie, or a late answer that writes an older list over it, only makes the page name more orders. Earlier builds kept orders
-// here without a checkout. They hashed another text, so those count for nothing.
-export async function chosen(cookies: Jar, account: string, by: string) {
-	const name = 'gannet_orders_' + encodeURIComponent(account), size = 10, most = 170;
-	const text = cookies.get(name) ?? '';
-	let ticks: string[] = /^([0-9a-f]{20})*$/.test(text) ? text.match(/.{20}/g) ?? [] : [];
-	const mark = async (order: string) => hex(await crypto.subtle.digest('SHA-256', encode('beside\n' + by + '\n' + order))).slice(0, size);
+// The orders that an owner should see before this purchase. Each can be the very purchase that the owner tries to make again, and a tick beside an
+// earlier purchase says nothing about this one. So none is left out. Top-ups of this amount come first. Core never reduces a top-up, so the amount due
+// of its order is its amount. Core still takes a late payment for a declined top-up, and for no other declined order. The scheduler makes renewals and
+// reloads. Without a purchase, the orders that wait for payment.
+export function beside({ invoices }: Billing, purchase?: Purchase): Order[] {
+	const rank = ({ kind, state, due }: Order) => purchase?.kind === 'topup' && kind === 'topup' && sameAmount(due, purchase.amount) ? 0 : state === 'pending' ? 1 : 2;
+	return invoices.filter(({ kind, state }) => kind !== 'renew' && kind !== 'reload'
+		&& (state === 'pending' || (kind === purchase?.kind && state !== 'refunded' && (state !== 'failed' || kind === 'topup'))))
+		.map(({ key, kind, state, due }): Order => ({ key, kind, state, due })).sort((a, b) => rank(a) - rank(b));
+}
+
+// Proofs that this server wrote a text. They use the key that signs requests to Core, over text that no such request can have.
+async function signer(secret: string | undefined, prefix: string) {
+	const key = secret ? await crypto.subtle.importKey('raw', encode(secret), { name: 'HMAC', hash: 'SHA-256' }, false, ['sign', 'verify']) : null;
+	const signed = (text: string) => encode(prefix + '\n' + text);
 	return {
-		async add(checkout: string, orders: string[]) {
-			const own = await mark(checkout), marks = await Promise.all(orders.slice(-most).map(mark));
-			ticks = [...new Set([...ticks, ...marks.map((order) => own + order)])].slice(-most);
-			cookies.set(name, ticks.join(''), { path: '/account/billing', httpOnly: true, sameSite: 'lax', maxAge: 400 * 86400 });
+		async sign(text: string) {
+			if (!key) return null;
+			const proof = btoa(String.fromCharCode(...new Uint8Array(await crypto.subtle.sign('HMAC', key, signed(text)))));
+			return proof.replaceAll('+', '-').replaceAll('/', '_').replace('=', '');
 		},
-		// The orders that an owner should see before this purchase: each one that waits for payment, and each one of the same kind
-		// without a newer one that the owner ticked beside it. A top-up of another amount is no such newer one for a top-up of this
-		// amount. So the last order of the kind and the last top-up of this amount are always here. Either may be the very purchase
-		// that the owner is trying to make. Core never reduces a top-up, so the amount due of its order is its amount.
-		// Core still takes a late payment for a declined top-up, and for no other declined order.
-		// Without a purchase, the orders that wait for payment. The scheduler makes renewals and reloads.
-		async beside({ invoices }: Billing, purchase?: Purchase): Promise<Order[]> {
-			const orders = invoices.filter(({ kind, state }) => kind !== 'renew' && kind !== 'reload' && state !== 'refunded' && (state !== 'failed' || kind === 'topup'))
-				.map(({ key, kind, state, due }): Order => ({ key, kind, state, due }));
-			const repeated = ({ kind, due }: Order) => purchase?.kind === 'topup' && kind === 'topup' && sameAmount(due, purchase.amount);
-			const ticked = new Map(await Promise.all(orders.map(async (order) => [await mark(order.key), order] as const)));
-			const waiting: Order[] = [], made: Order[] = [];
-			for (const order of orders) {
-				const own = await mark(named(order));
-				const fresh = !ticks.some((tick) => {
-					const newer = tick.endsWith(own) && ticked.get(tick.slice(0, size));
-					return newer && newer.kind === order.kind && (repeated(newer) || !repeated(order));
-				});
-				if (order.state === 'pending' ? fresh || purchase : fresh && order.kind === purchase?.kind) (order.state === 'pending' ? waiting : made).push(order);
-			}
-			return [...waiting, ...made];
+		async verify(text: string, proof: string) {
+			if (!key || !/^[\w-]{43}$/.test(proof)) return false;
+			const bytes = Uint8Array.from(atob(proof.replaceAll('-', '+').replaceAll('_', '/')), (c) => c.charCodeAt(0));
+			return crypto.subtle.verify('HMAC', key, bytes, signed(text));
 		}
 	};
 }
 
+// The seal of the orders that a page shows beside a checkout. A form without it can have left an order out. It covers the purchase, its amounts and the
+// revision, so a tick speaks for that quote alone. Core takes one command for each revision, so one seal buys at most once, whatever the reference.
+export async function consent(account: string, by: string, secret?: string) {
+	const { sign, verify } = await signer(secret, 'gannet-web-consent-v1');
+	const text = ({ action: { purchase, expected_due, expected_offset, expected_grant, expected_reclaim }, revision }: Attempt, shown: string) =>
+		JSON.stringify([account, by, revision, purchase, expected_due, expected_offset, expected_grant, expected_reclaim, shown]);
+	return {
+		seal: (attempt: Attempt, orders: Order[]) => sign(text(attempt, orders.map(({ key }) => key).join())),
+		holds: (attempt: Attempt, shown: string, seal: string) => verify(text(attempt, shown), seal)
+	};
+}
+
 // A checkout with no clear answer, as this request found it in the owner's browser. `proven` says that a selling build sent it, and `asked`
-// that this build first named every order beside it. Earlier builds left some out, also those that wrote `asked=yes`. `sent` has the stops
+// that this build first named every order beside it. Earlier builds left some out, also those that wrote `asked=yes` or `asked=all`. `sent` has the stops
 // that were sent at its revision and not refused, `at` is when the checkout was last sent, and `names` are the cookies that hold it.
 export type Saved = { attempt: Attempt; proven: false | 'sent' | 'asked'; sent: Stop['op'][]; at: string; names: string[] };
 
@@ -211,17 +210,14 @@ export type Saved = { attempt: Attempt; proven: false | 'sent' | 'asked'; sent: 
 // An earlier build kept one checkout, under the plain name. It is read like the others and goes the same way. A caller that
 // cannot list its cookies has only that name.
 // The owner can write any cookie, so a checkout that the selling build sent carries a proof. It is made with the key that signs
-// requests to Core, over text that no such request can have. An earlier build made none, and ignores it.
+// requests to Core. An earlier build made none, and ignores it.
 export async function uncertain(cookies: Jar, account: string, by: string, secret?: string) {
 	const plain = 'gannet_checkout_' + encodeURIComponent(account), result = 'gannet_settled_' + encodeURIComponent(account) + '+';
 	const options = { path: '/account/billing', httpOnly: true, sameSite: 'lax' } as const;
-	const key = secret ? await crypto.subtle.importKey('raw', encode(secret), { name: 'HMAC', hash: 'SHA-256' }, false, ['sign', 'verify']) : null;
-	const signed = (text: string) => encode('gannet-web-checkout-v1\n' + text);
+	const { sign, verify } = await signer(secret, 'gannet-web-checkout-v1');
 	async function proves(text: string) {
-		const [, body, proof] = /^(.*)&proof=([\w-]{43})$/s.exec(text) ?? [];
-		if (!key || !proof) return false;
-		const bytes = Uint8Array.from(atob(proof.replaceAll('-', '+').replaceAll('_', '/')), (c) => c.charCodeAt(0));
-		return crypto.subtle.verify('HMAC', key, bytes, signed(body));
+		const [, body, proof] = /^(.*)&proof=([^&]*)$/s.exec(text) ?? [];
+		return proof !== undefined && verify(body, proof);
 	}
 	function parse(fields: URLSearchParams): Pick<Saved, 'attempt' | 'sent'> | null {
 		try {
@@ -250,7 +246,7 @@ export async function uncertain(cookies: Jar, account: string, by: string, secre
 			if (cookies.getAll || value) unreadable ||= !fields.get('by') || fields.get('by') === by;
 			continue;
 		}
-		const [at] = name.slice(plain.length + 1).split('-', 1), proven = await proves(value) && (fields.get('asked') === 'all' ? 'asked' : 'sent');
+		const [at] = name.slice(plain.length + 1).split('-', 1), proven = await proves(value) && (fields.get('asked') === 'every' ? 'asked' : 'sent');
 		const same = open.find(({ attempt: { action, revision } }) => repeats(found.attempt, action, revision));
 		if (!same) open.push({ ...found, proven, at, names: [name] });
 		else Object.assign(same, {
@@ -264,11 +260,10 @@ export async function uncertain(cookies: Jar, account: string, by: string, secre
 	}
 	async function save({ attempt: { action: { purchase, ...action }, revision }, proven, sent, at, names }: Saved) {
 		const fields = Object.entries({ account, by, revision, ...purchase, ...action }).map(([field, value]) => [field, String(value)]);
-		const text = new URLSearchParams([...fields, ...(proven === 'asked' ? [['asked', 'all']] : []), ...sent.map((op) => ['stop', op])]).toString();
-		const proof = proven && key && btoa(String.fromCharCode(...new Uint8Array(await crypto.subtle.sign('HMAC', key, signed(text)))));
+		const text = new URLSearchParams([...fields, ...(proven === 'asked' ? [['asked', 'every']] : []), ...sent.map((op) => ['stop', op])]).toString();
+		const proof = proven && await sign(text);
 		forget({ names });
-		cookies.set(cookies.getAll ? `${plain}+${at}-${crypto.randomUUID()}` : plain,
-			proof ? text + '&proof=' + proof.replaceAll('+', '-').replaceAll('/', '_').replace('=', '') : text, options);
+		cookies.set(cookies.getAll ? `${plain}+${at}-${crypto.randomUUID()}` : plain, proof ? text + '&proof=' + proof : text, options);
 	}
 	return {
 		open, unreadable, forget,

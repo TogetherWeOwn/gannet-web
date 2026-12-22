@@ -3,7 +3,8 @@
 	import Money from '#lib/Money.svelte';
 	import Scroll from '#lib/Scroll.svelte';
 	import Unreadable from '#lib/Unreadable.svelte';
-	import { invoiceKind, invoiceState, named, type Attempt, type Order, type Purchase } from '#lib/billing.ts';
+	import { invoiceKind, invoiceState, type Attempt, type Order, type Purchase } from '#lib/billing.ts';
+	import { sameAmount } from '#lib/computer-fee.ts';
 	import { usd, type TierId } from '#lib/contract.ts';
 	import { time } from '#lib/format.ts';
 	import type { PageProps } from './$types';
@@ -44,13 +45,19 @@
 	{/if}
 {/snippet}
 
-{#snippet orders(list: Order[])}
+{#snippet orders(list: Order[], p: Purchase)}
 	<div data-testid="beside">
-		<h3>Check {list.length === 1 ? 'this order' : 'these orders'} first</h3>
+		<h3>Check {list.length === 1 ? 'this order' : `these ${list.length} orders`} first</h3>
 		<p>
 			If you are trying again because you saw no result, your purchase may be {list.length === 1 ? 'this order' : 'one of these orders'}.
 			Confirming adds another one. It does not replace {list.length === 1 ? 'it' : 'them'}.
 		</p>
+		{#if p.kind === 'topup' && list.length > 1}
+			{@const same = list.filter((order) => order.kind === 'topup' && sameAmount(order.due, p.amount)).length}
+			<p>{same || 'None'} of them {same === 1 ? 'is' : 'are'} for {usd(p.amount)}, like this top-up.</p>
+		{:else if p.kind === 'add_seats' || p.kind === 'remove_seats'}
+			<p>An order here does not say how many seats it changed.{#if data.state === 'owner'}&nbsp;The account has {data.billing.seats} paid {data.billing.seats === 1 ? 'seat' : 'seats'} now.{/if}</p>
+		{/if}
 		{#if list.some((order) => order.state === 'failed')}
 			<p>Billing still accepts a late payment for a top-up whose payment failed. If one arrives, you have paid for that top-up too.</p>
 		{/if}
@@ -62,8 +69,8 @@
 	</div>
 {/snippet}
 
-{#snippet checkout(p: Purchase, due: string, offset: string, grant: string, reclaim: string, key: string, revision: number | undefined, button: string, beside: Order[])}
-	{#if beside.length}{@render orders(beside)}{/if}
+{#snippet checkout(p: Purchase, due: string, offset: string, grant: string, reclaim: string, key: string, revision: number | undefined, button: string, beside: Order[], seal: string | null | undefined)}
+	{#if beside.length}{@render orders(beside, p)}{/if}
 	<form method="POST">
 		{@render context('checkout', key, revision)}
 		<input type="hidden" name="kind" value={p.kind} />
@@ -74,7 +81,8 @@
 		<input type="hidden" name="expected_offset" value={offset} />
 		<input type="hidden" name="expected_grant" value={grant} />
 		<input type="hidden" name="expected_reclaim" value={reclaim} />
-		<input type="hidden" name="shown" value={beside.map(named).join()} />
+		<input type="hidden" name="shown" value={beside.map((order) => order.key).join()} />
+		<input type="hidden" name="seal" value={seal} />
 		{#if beside.length}
 			<label class="another"><input type="checkbox" name="another" value="yes" required autocomplete="off" /> I want another purchase besides {beside.length === 1 ? 'this order' : 'these orders'}</label>
 		{/if}
@@ -126,7 +134,7 @@
 			{#if 'unchecked' in data}
 				<p>To retry, refresh until billing can be read. This page must first compare this checkout with the orders of the account.</p>
 			{:else}
-				{@render checkout(p, action.expected_due, action.expected_offset, action.expected_grant, action.expected_reclaim, action.key, revision, 'Retry this checkout', data.state === 'owner' ? data.beside : [])}
+				{@render checkout(p, action.expected_due, action.expected_offset, action.expected_grant, action.expected_reclaim, action.key, revision, 'Retry this checkout', data.state === 'owner' ? data.beside : [], 'seals' in data ? data.seals?.[action.key] : null)}
 			{/if}
 		{/if}
 	</section>
@@ -251,7 +259,7 @@
 			</dl>
 			<p>Credit and seats change only after confirmation. No real money moves.</p>
 			{#if p.kind === 'subscribe'}<p>You pay for the greater of active members and reserved seats.</p>{/if}
-			{@render checkout(p, q.due, q.offset, q.grant, q.reclaim, result.key, result.revision, 'Confirm test checkout', result.beside)}
+			{@render checkout(p, q.due, q.offset, q.grant, q.reclaim, result.key, result.revision, 'Confirm test checkout', result.beside, result.seal)}
 			{@render refresh('Back to billing')}
 		</section>
 	{:else if recorded}

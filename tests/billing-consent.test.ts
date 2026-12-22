@@ -29,22 +29,23 @@ for (const [first, other] of directions) for (const end of ['answered', 'moved',
 }
 
 for (const what of ['topup', 'seat'] as What[]) for (const end of ['moved', 'lost before Core'] as End[]) {
-	test(`a tick for another ${what} that Core did not record is asked for again`, async () => {
+	test(`a tick for another ${what} that Core did not record is asked for again when its request ${end === 'moved' ? 'was refused' : 'was lost'}`, async () => {
 		const { here, core, orders, tries, judge } = start(page);
 		await tries(what, 'the same');
 		const [{ key }] = orders, second = await tries(what, 'another', end);
 		assert.deepEqual([second.asked, second.bought], [[key], 0]);
 		if (end === 'lost before Core') core.pay(key);
 		await here.send(null);
-		assert.deepEqual(await tries(what, 'the same'), { asked: [key], status: 409, bought: 0 });
-		assert.deepEqual(await tries(what, 'another'), { asked: [key], status: 200, bought: 1 });
-		assert.equal((await tries(what, 'the same')).bought, 0);
+		// The owner saw the confirmation of the first one, and the second one was never made. So this buys it, with a tick of its own.
+		assert.deepEqual(await tries(what, 'the same'), { asked: [key], status: 200, bought: 1 });
+		const again = await tries(what, 'the same');
+		assert.deepEqual([again.asked.toSorted(), again.status, again.bought], [orders.map((order) => order.key).sort(), 409, 0]);
 		assert.deepEqual([orders.length, judge()], [2, []]);
 	});
 }
 
 // The other purchase is a top-up as well, so its order is the last one of the kind. The page has to name the order of the same amount too.
-const amounts: ['topup' | 'small', 'topup' | 'small'][] = [['topup', 'small'], ['small', 'topup']], written = { topup: '$200 top-up', small: '$50 top-up', seat: 'seat' };
+const amounts: ['topup' | 'small', 'topup' | 'small'][] = [['topup', 'small'], ['small', 'topup']], written = { topup: '$200 top-up', small: '$50 top-up' };
 
 for (const [first, other] of amounts) for (const end of ['answered', 'moved', 'lost before Core', 'lost after Core', 'gone'] as End[]) {
 	test(`a tick for a ${written[other]} ${end === 'moved' ? 'that Core refused' : `whose request was ${end}`} does not hide a lost ${written[first]}`, async () => {
@@ -83,20 +84,19 @@ test('a lost and paid top-up is named with its amount, state and reference after
 		]);
 		// Without a tick nothing goes to Core. With one there is one order more, also when the same form is sent again.
 		const { form } = await here.quote(...usd(amount)), plain = await here.send(form);
-		assert.deepEqual([plain.status, plain.sent, plain.data.reference, orders.length], [409, [], lost.key, 2]);
+		assert.deepEqual([plain.status, plain.sent, plain.data.reference, orders.length], [409, [], `${lost.key}, ${small.key}`, 2]);
 		for (let n = 1; n <= 2; n++) assert.deepEqual([(await here.send({ ...form, another: 'yes' })).status, orders.length], [200, 3]);
 	}
 });
 
-test('each quote names the last top-up of its amount and the last one of all, whatever was bought in between', async () => {
-	const { here, core } = start(page), last = new Map<string, string>();
-	let newest: string | undefined;
+test('each quote names every top-up, those of its own amount first', async () => {
+	const { here, core } = start(page), bought: { key: string; amount: string }[] = [];
 	for (const amount of ['200.00', '50.00', '200.01', '50.00', '10000.00', '200.00', '200.01', '200.00', '50.00', '50.00']) {
-		const { form, beside } = await here.quote(...usd(amount));
-		assert.deepEqual(beside, [...new Set([last.get(amount), newest])].filter((key) => key !== undefined), amount);
+		const { form, beside } = await here.quote(...usd(amount)), alike = bought.filter((order) => order.amount === amount);
+		assert.deepEqual(beside, [...alike, ...bought.filter((order) => !alike.includes(order))].map(({ key }) => key), amount);
 		assert.equal((await here.send({ ...form, another: 'yes' })).status, 200);
 		core.pay(form.key);
-		last.set(amount, newest = form.key);
+		bought.push({ key: form.key, amount });
 	}
 });
 
@@ -113,10 +113,10 @@ test('a top-up between two of one amount hides neither a refund, a decline nor a
 	await tries('topup', 'another');
 	const repeat = orders[2];
 	core.pay(repeat.key);
-	assert.deepEqual(await named(), [repeat.key]);
+	assert.deepEqual(await named(), [first.key, repeat.key, small.key]);
 	core.pay(first.key);
-	assert.deepEqual(await named(), [first.key, repeat.key]);
-	// The tick for the repeat goes with it, and a refunded order is no purchase to repeat.
+	assert.deepEqual(await named(), [first.key, repeat.key, small.key]);
+	// A refunded order is no purchase to repeat.
 	core.refund(repeat.key);
 	assert.deepEqual(await named(), [first.key, small.key]);
 	core.refund(first.key);
@@ -151,7 +151,8 @@ test('an order that waits for payment is named before each purchase, also after 
 	const [first, second] = orders;
 	for (const [kind, more] of [['topup', { amount: '200.00' }], ['add_seats', { seats: '1' }]] as const) assert.deepEqual((await here.quote(kind, more)).beside.toSorted(), [first.key, second.key].sort());
 	core.pay(first.key);
-	assert.deepEqual((await here.quote('topup', { amount: '200.00' })).beside, [second.key]);
+	assert.deepEqual((await here.quote('topup', { amount: '200.00' })).beside, [first.key, second.key]);
+	assert.deepEqual((await here.quote('add_seats', { seats: '1' })).beside, [second.key]);
 });
 
 test('a retry of a checkout that this build sent needs no list and no tick, so a page of another build can send it too', async () => {
@@ -159,10 +160,12 @@ test('a retry of a checkout that this build sent needs no list and no tick, so a
 	await tries('topup', 'the same');
 	core.pay(orders[0].key);
 	await tries('topup', 'another', 'lost before Core');
-	const { action: { purchase, ...action }, revision } = (await here.send(null)).page.retry as Attempt;
+	const { retry, seals } = (await here.send(null)).page, { action: { purchase, ...action }, revision } = retry as Attempt;
 	const form = Object.fromEntries(Object.entries({ ...purchase, ...action, revision }).map(([name, value]) => [name, String(value)]));
 	assert.deepEqual([(await here.send(form)).status, orders.map(({ key }) => key)], [200, [orders[0].key, action.key]]);
-	assert.deepEqual([(await here.send({ ...form, [list]: '' })).status, orders.length], [200, 2]);
+	// Core has it now, so the browser no longer keeps it. A second copy from this build is still the same purchase. One without the seal is not sent.
+	assert.deepEqual([(await here.send({ ...form, [list]: '', seal: (seals as Fields)[action.key] })).status, orders.length], [200, 2]);
+	assert.deepEqual([(await here.send({ ...form, [list]: '' })).status, orders.length], [409, 2]);
 });
 
 test('two tabs with a tick for the same order give one more, whichever answer writes its cookies last', async () => {
@@ -176,11 +179,11 @@ test('two tabs with a tick for the same order give one more, whichever answer wr
 		core.pay(one.form.key);
 		if (late) { here.held.clear(); for (const [name, value] of before) here.held.set(name, value); }
 		assert.deepEqual([(await here.send({ ...two.form, another: 'yes' })).status, orders.length], [409, 2]);
-		assert.deepEqual((await here.quote(...topup)).beside, late ? [orders[0].key, one.form.key] : [one.form.key]);
+		assert.deepEqual((await here.quote(...topup)).beside, [orders[0].key, one.form.key]);
 	}
 });
 
-test('a tick stops counting when the order that it was given for is refunded or fails', async () => {
+test('an order that is refunded, or for seats and declined, is no longer named, and the one before it still is', async () => {
 	for (const [what, end] of [['topup', 'refund'], ['seat', 'refund'], ['seat', 'decline']] as [What, 'refund' | 'decline'][]) {
 		const { core, orders, tries, judge } = start(page);
 		await tries(what, 'the same');
@@ -188,7 +191,8 @@ test('a tick stops counting when the order that it was given for is refunded or 
 		await tries(what, 'another');
 		if (end === 'refund') core.pay(orders[1].key);
 		core[end](orders[1].key);
-		assert.deepEqual(await tries(what, 'the same'), { asked: [orders[0].key], status: 409, bought: 0 }, `${what} ${end}`);
+		assert.deepEqual(await tries(what, 1), { asked: [orders[0].key], status: 409, bought: 0 }, `${what} ${end}`);
+		assert.deepEqual(await tries(what, 2), { asked: [orders[0].key], status: 200, bought: 1 }, `${what} ${end}`);
 		assert.deepEqual(judge(), []);
 	}
 });
@@ -219,7 +223,7 @@ for (const [name, { first, then, wants }] of Object.entries(lost)) test(`${name}
 	for (const what of then) { assert.equal((await tries(what, 'another')).bought, 1); pay(); }
 	assert.deepEqual(has(owner), wants);
 	// Every order of the kind is there with its price, state and reference. The one that the owner cannot explain is the lost one.
-	const before = orders.map(({ key }) => key), again = await tries(first, 1);
+	const before = core.view().invoices.filter(({ kind }) => kind === wants[0].kind).map(({ key }) => key), again = await tries(first, 1);
 	assert.deepEqual([again.asked.toSorted(), again.status, again.bought], [before.toSorted(), 409, 0]);
 	assert.deepEqual(has(owner), wants);
 	const { page: left } = await here.send(null);
@@ -270,7 +274,7 @@ test('a tick counts only with the whole list of its own quote', async () => {
 });
 
 // Whatever is lost, refused, paid, refunded or cleared in between, Core must not sell one wish twice, and must not sell beside an order of the same
-// kind that the owner was not asked about.
+// kind that the page left out.
 test('no history of two steps sells a wish twice, or sells beside an order that the owner was not asked about', async () => {
 	const { count, bad } = await histories(page, 2);
 	assert.equal(count, Object.keys(steps).length ** 2);

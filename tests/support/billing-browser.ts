@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
-import { createHash } from 'node:crypto';
-import { named, type Order } from '../../src/lib/billing.ts';
+import { createHash, createHmac } from 'node:crypto';
+import type { Attempt, Order } from '../../src/lib/billing.ts';
 import upgrade from './billing.json' with { type: 'json' };
 
 // The owner page over a small Core, with browsers that keep their cookies. Import paused-build.ts before the page to get the paused build.
@@ -14,6 +14,18 @@ const zero = '0.000000000000';
 export const due = '200.000000000000', secret = 'synthetic-only-billing-test-vector';
 // The hidden field with the orders that a quote named.
 export const list = 'shown';
+// A form that no quote wrote, with the seal that this build puts beside the list. It is written out here, so a change of the seal fails a test.
+export function sealed(fields: Fields, { account = 'team-one', by = 'owner-one', key = secret } = {}): Fields {
+	const { kind, tier, seats, amount, revision, expected_due, expected_offset, expected_grant, expected_reclaim, [list]: orders = '' } = fields;
+	const purchase = { kind, ...(tier && { tier }), ...(seats && { seats: Number(seats) }), ...(amount && { amount }) };
+	const text = JSON.stringify([account, by, Number(revision), purchase, expected_due, expected_offset, expected_grant, expected_reclaim, orders]);
+	return { ...fields, [list]: orders, seal: createHmac('sha256', key).update('gannet-web-consent-v1\n' + text).digest('base64url') };
+}
+// What the page has when billing cannot be read and this checkout is open.
+export function unread(retry: { action: object; revision: number } | null | undefined) {
+	const { action: { purchase, key, ...action }, revision } = retry as Attempt, fields = Object.entries({ ...purchase, ...action, revision }).map(([name, value]) => [name, String(value)]);
+	return { state: 'unavailable', retry, seals: { [key]: sealed(Object.fromEntries(fields)).seal } };
+}
 export const id = (n: number) => '00000000-0000-4000-8000-' + String(n).padStart(12, '0');
 
 // Core takes a new command only at the current revision, and each one that it takes adds one. A repeated one changes nothing.
@@ -83,7 +95,7 @@ export function browser({ actions, load }: Page, here = core(), { user = 'owner-
 			const { data } = await send({ op: 'quote', kind, ...more }), beside = (data.beside ?? []) as Order[];
 			const { due: expected_due, offset, grant, reclaim } = data.quote as Fields;
 			const form: Fields = { op: 'checkout', key: String(data.key), revision: String(data.revision), kind, ...more, ...('amount' in more && { amount: expected_due }),
-				expected_due, expected_offset: offset, expected_grant: grant, expected_reclaim: reclaim, [list]: beside.map(named).join(), ...(data.seal ? { seal: String(data.seal) } : {}) };
+				expected_due, expected_offset: offset, expected_grant: grant, expected_reclaim: reclaim, [list]: beside.map((order) => order.key).join(), seal: String(data.seal) };
 			return { form, beside: beside.map((order) => order.key) };
 		}
 	};

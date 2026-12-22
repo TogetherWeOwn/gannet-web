@@ -1,6 +1,6 @@
 import { fail } from '@sveltejs/kit';
-import { chosen, command, confirms, exactJson, paused, plans, readBilling, refusal, repeats, revision, secret, stops, transport, uncertain, verdict } from '#lib/server/billing.ts';
-import type { Action } from '#lib/billing.ts';
+import { beside, command, confirms, consent, exactJson, paused, plans, readBilling, refusal, repeats, revision, secret, stops, transport, uncertain, verdict } from '#lib/server/billing.ts';
+import type { Action, Attempt, Order } from '#lib/billing.ts';
 import { error } from '@sveltejs/kit';
 import { ledger, receiptScenario } from '#lib/server/ledger.ts';
 import { access } from '#lib/server/session.ts';
@@ -15,7 +15,7 @@ export const load = async (event) => {
 	const call = transport(event);
 	if (call) {
 		const { account, user } = owner(event.locals);
-		const saved = await uncertain(event.cookies, account.id, user.id, secret(event)), choices = await chosen(event.cookies, account.id, user.id);
+		const saved = await uncertain(event.cookies, account.id, user.id, secret(event)), words = await consent(account.id, user.id, secret(event));
 		// The paused build sends only a checkout that the selling build sent before. It shows the others and keeps them.
 		const offer = (list: typeof saved.open) => {
 			const [sendable, others] = paused ? [list.filter((o) => o.proven), list.filter((o) => !o.proven)] : [list, []];
@@ -24,13 +24,16 @@ export const load = async (event) => {
 		};
 		// No build has shown the owner every order beside such a checkout, so its retry asks like a new purchase.
 		const unasked = ({ proven }: typeof saved.open[number]) => proven !== 'asked' && (proven || !paused);
+		const seal = async (list: typeof saved.open, orders: Order[]) =>
+			Object.fromEntries(await Promise.all(list.map(async ({ attempt }) => [attempt.action.key, await words.seal(attempt, orders)] as const)));
 		const damaged = saved.unreadable && { unreadable: true };
 		// Only checkouts of the last revision can still be taken, so only those are offered again.
-		const { retry: last, others, ...rest } = offer(saved.open.filter(({ attempt }) => attempt.revision === saved.open[0].attempt.revision));
+		const latest = saved.open.filter(({ attempt }) => attempt.revision === saved.open[0].attempt.revision), { retry: last, others, ...rest } = offer(latest);
 		// Nothing is shown from a reading that failed or contradicts an open checkout. Every checkout stays open then.
 		// Without a reading, there is nothing to ask with.
 		const unavailable = {
-			state: 'unavailable' as const, ...(last && { retry: last }), ...(others.length && { others }), ...rest,
+			// Another tab can settle the checkout while this page is open. Its retry is still the same checkout then.
+			state: 'unavailable' as const, ...(last && { retry: last, seals: await seal(latest.filter(({ proven }) => proven === 'asked'), []) }), ...(others.length && { others }), ...rest,
 			...(last && saved.open.some(unasked) && { unchecked: true }), ...damaged
 		};
 		if (!account.core) return unavailable;
@@ -43,10 +46,10 @@ export const load = async (event) => {
 			if (read.some(({ said }) => said === 'unclear')) return unavailable;
 			for (const o of read) if (o.said === 'open') await saved.merge(o); else saved.settle(o, o.said === 'recorded');
 			const open = read.filter(({ said }) => said === 'open');
-			const beside = await Promise.all(open.filter(unasked).map(({ attempt }) => choices.beside(billing, attempt.action.purchase)));
+			const orders = [...new Map(open.filter(unasked).flatMap(({ attempt }) => beside(billing, attempt.action.purchase)).map((order) => [order.key, order])).values()];
 			return {
-				state: 'owner' as const, billing, plans, key: crypto.randomUUID(), ...offer(open), settled: saved.news(), unpaid: await choices.beside(billing),
-				beside: [...new Map(beside.flat().map((order) => [order.key, order])).values()], ...damaged, ...(paused && { paused })
+				state: 'owner' as const, billing, plans, key: crypto.randomUUID(), ...offer(open), settled: saved.news(), unpaid: beside(billing),
+				beside: orders, seals: await seal(open.filter(({ proven }) => proven || !paused), orders), ...damaged, ...(paused && { paused })
 			};
 		} catch {
 			return unavailable;
@@ -68,22 +71,21 @@ export const actions = {
 		if (!call || !account.core) error(404, 'Not found');
 		let action: Action;
 		let expected: number | undefined;
-		let shown: string | null, another: boolean, settled: string;
+		let shown: string, seal: string, another: boolean, settled: string;
 		try {
 			const form = await event.request.formData();
 			action = command(form, account.id, user.id);
 			if ('key' in action) expected = revision(form);
-			// The orders that the page showed beside this checkout, and whether the owner wants another one. Core takes a checkout only at
-			// the revision of its quote, so an account that takes it has no order that the quote did not show. Earlier builds left out
-			// orders that this one shows. Their fields have other names, so their forms do not pass for a full list.
-			const list = form.get('shown');
-			shown = typeof list === 'string' ? list : null;
+			// The orders that the page showed beside this checkout, the seal that says that they were all of them, and whether the owner wants another
+			// one. Core takes a checkout only at the revision of its quote, so an account that takes it has no order that the quote did not show.
+			shown = String(form.get('shown') ?? '');
+			seal = String(form.get('seal') ?? '');
 			another = form.get('another') === 'yes';
 			settled = String(form.get('settled') ?? '');
 		} catch {
 			return fail(400, { message: 'Check the account and values. Enter dollars with up to two decimal places and whole seats. To confirm a change, preview it again.' });
 		}
-		const saved = await uncertain(event.cookies, account.id, user.id, secret(event)), choices = await chosen(event.cookies, account.id, user.id);
+		const saved = await uncertain(event.cookies, account.id, user.id, secret(event)), words = await consent(account.id, user.id, secret(event));
 		saved.seen(settled);
 		const same = saved.open.find((o) => repeats(o.attempt, action, expected));
 		// This request goes no further. The browser may have sent the same form before, so its page never says that nothing was sent.
@@ -104,9 +106,8 @@ export const actions = {
 				+ (same ? ' This build cannot verify that the checkout was sent before.' : ''), action.op === 'checkout' ? action.key : null);
 		}
 		if (action.op === 'checkout' && same?.proven !== 'asked') {
-			if (shown === null) return hold('This page did not compare this checkout with the orders of the account, so it did not pass on your request. Refresh billing and start again from there.', action.key);
-			if (shown && !another) return hold('This may repeat an order that the account already has, so this page did not pass on your request. Check that order. To buy another one, preview it again and say so.', shown.split(/[.,]/)[0]);
-			if (shown) await choices.add(action.key, shown.split(','));
+			if (!await words.holds({ action, revision: expected! }, shown, seal)) return hold('This page did not compare this checkout with the orders of the account, so it did not pass on your request. Refresh billing and start again from there.', action.key);
+			if (shown && !another) return hold('This may repeat an order that the account already has, so this page did not pass on your request. Check the orders named here. To buy another one, preview it again and say so.', shown.replaceAll(',', ', '));
 		}
 		try {
 			const response = await call(account.core, user.id, action, expected);
@@ -118,10 +119,11 @@ export const actions = {
 			if (!response.ok) throw new Error();
 			const current = readBilling(await exactJson(response), account.core, action);
 			if (action.op === 'quote' && current.quote) {
-				return {
-					account: account.id, by: user.id, key: crypto.randomUUID(),
-					purchase: action.purchase, quote: current.quote, revision: current.revision, beside: await choices.beside(current, action.purchase)
+				const { purchase } = action, { revision, quote } = current, key = crypto.randomUUID(), orders = beside(current, purchase);
+				const attempt: Attempt = {
+					action: { op: 'checkout', key, purchase, expected_due: quote.due, expected_offset: quote.offset, expected_grant: quote.grant, expected_reclaim: quote.reclaim }, revision
 				};
+				return { account: account.id, by: user.id, key, purchase, quote, revision, beside: orders, seal: await words.seal(attempt, orders) };
 			}
 			if (!confirms(current, action, expected!, saved.open)) throw new Error();
 			if (stops(action)) await saved.stop(action.op, expected!);

@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { test } from 'node:test';
 import { actions, load } from '../src/routes/account/billing/+page.server.ts';
+import { sealed, unread } from './support/billing-browser.ts';
 import upgrade from './support/billing.json' with { type: 'json' };
 
 const ticket = 'e'.repeat(64);
@@ -68,7 +69,7 @@ function browser(here = core(), account = 'team-one', user = 'owner-one', held =
 		};
 		const grant = { user, expires: Date.now() + 60_000, accounts: [{ id: upgrade.account, generation: '7' }] };
 		const event = {
-			url, cookies, request: new Request(url, { method: 'POST', body: new URLSearchParams({ account, by: user, ...(fields?.op === 'checkout' && { shown: '' }), settled: news, ...fields }) }),
+			url, cookies, request: new Request(url, { method: 'POST', body: new URLSearchParams({ account, by: user, settled: news, ...(fields?.op === 'checkout' ? sealed(fields, { account, by: user }) : fields) }) }),
 			platform: { env: { GANNET_ACCESS: JSON.stringify({ [digest]: grant }), GANNET_BILLING_KEY: 'synthetic-only-billing-test-vector', GANNET_BILLING: { fetch } } },
 			locals: { access: { account: { core: upgrade.account, id: account }, user: { id: user }, role: 'owner', session: ticket + '.' + upgrade.account } }
 		} as never;
@@ -127,10 +128,10 @@ for (const [name, request] of Object.entries(earlier)) test(`a late answer to ${
 		if (arrives === 'while B is open') late.arrive();
 
 		// B is offered with and without a reading, and nothing else is bought meanwhile.
-		assert.deepEqual((await now(null, { reads: false })).page, { state: 'unavailable', retry: shown(b) }, at);
+		assert.deepEqual((await now(null, { reads: false })).page, unread(shown(b)), at);
 		// The first tab may still offer A. Sending it again does not put it before B.
 		t.mock.timers.tick(1);
-		assert.deepEqual((await now(buy(1, 2), { fate: 'lost before Core', reads: false })).page, { state: 'unavailable', retry: shown(b) }, at);
+		assert.deepEqual((await now(buy(1, 2), { fate: 'lost before Core', reads: false })).page, unread(shown(b)), at);
 		const other = await now(buy(3, 3));
 		assert.deepEqual([other.status, other.sent, other.retry], [409, [], shown(b)], at);
 		const read = await now(null);
@@ -202,7 +203,7 @@ test('stops that overlap are all remembered beside the checkout', async () => {
 		// Core takes one command at revision 2. An account at 3 with the invoice and either stop is false.
 		core.state.revision = 3;
 		core.state.bought.push(id(1));
-		assert.deepEqual((await now(null, { view: () => ({ ...core.view(), ...shows }) })).page, { state: 'unavailable', retry: shown(a) });
+		assert.deepEqual((await now(null, { view: () => ({ ...core.view(), ...shows }) })).page, unread(shown(a)));
 		assert.deepEqual((await now(null)).settled, { key: id(1), recorded: true });
 	}
 });

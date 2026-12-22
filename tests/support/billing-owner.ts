@@ -1,4 +1,4 @@
-import { named, type Action } from '../../src/lib/billing.ts';
+import type { Action } from '../../src/lib/billing.ts';
 import type { BillingBindings } from '../../src/lib/server/billing-wire.ts';
 import type { Access, Account } from '../../src/lib/server/session.ts';
 import { actions, load } from '../../src/routes/account/billing/+page.server.ts';
@@ -56,8 +56,8 @@ export function makeOwner({ env, session, account: id, by }: Owner) {
 		set: (name: string, value: string) => void held.set(name, value),
 		delete: (name: string) => void held.delete(name)
 	};
-	// The orders that the last quote showed. This owner always wants another purchase.
-	let shown = '';
+	// The orders that the last quote showed, with their seal. This owner always wants another purchase.
+	let shown = '', seal = '';
 	return async (action: Action, revision?: number) => {
 		if (action.op === 'view') {
 			const result = await load({ locals, url, cookies, request: new Request(url) } as never);
@@ -67,13 +67,14 @@ export function makeOwner({ env, session, account: id, by }: Owner) {
 		const form = fields(action, revision);
 		form.set('account', id);
 		form.set('by', by);
-		if (action.op === 'checkout') form.set('shown', shown);
+		if (action.op === 'checkout') { form.set('shown', shown); form.set('seal', seal); }
 		if (shown) form.set('another', 'yes');
 		const request = new Request(url, { method: 'POST', body: form });
 		const result = await actions.default({ locals, url, cookies, request } as never);
 		if ('status' in result) throw new Error(`Owner form refused (${result.status}).`);
 		if ('quote' in result && result.quote) {
-			shown = result.beside.map(named).join();
+			shown = result.beside.map((order) => order.key).join();
+			seal = result.seal ?? '';
 			return { quote: result.quote, revision: result.revision };
 		}
 		if ('key' in action && 'accepted' in result && result.key === action.key && result.accepted === action.op) {

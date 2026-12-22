@@ -23,9 +23,6 @@ export type Attempt = { action: Extract<Action, { op: 'checkout' }>; revision: n
 // An order of the account that an owner should see before another purchase.
 export type Order = { key: string; kind: keyof typeof invoiceKind; state: keyof typeof invoiceState; due: Amount };
 
-// How a form names an order that its page showed. A declined order is another matter than the same order before that.
-export const named = ({ key, state }: Order) => state === 'failed' ? key + '.failed' : key;
-
 export const invoiceKind = {
 	subscribe: 'Subscription',
 	add_seats: 'Add seats',

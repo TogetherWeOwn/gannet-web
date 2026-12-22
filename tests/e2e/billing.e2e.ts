@@ -95,6 +95,34 @@ test('a declined top-up is named before another one, and the page says that a la
 	expect(await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth)).toBeLessThanOrEqual(0);
 });
 
+test('a long history is named in full, the orders like this one first, and the page stays usable', async ({ page }) => {
+	await owner(page);
+	await page.goto(path + 'history');
+	await page.getByLabel('Top-up in USD').fill('200');
+	await page.getByRole('button', { name: 'Preview top-up' }).click();
+	const beside = page.getByTestId('beside'), rows = beside.getByRole('listitem');
+	await expect(rows).toHaveCount(200);
+	await expect(beside).toContainText('Check these 200 orders first');
+	await expect(beside).toContainText('40 of them are for $200.00, like this top-up.');
+	await expect(rows.nth(39)).toContainText('Wallet top-up, $200.00, paid.');
+	await expect(rows.nth(40)).toContainText('Wallet top-up, $75.00, paid.');
+	expect(await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth)).toBeLessThanOrEqual(0);
+	await page.goto(path + 'history');
+	await page.getByLabel('Number of seats').fill('2');
+	await page.getByRole('button', { name: 'Preview seat change' }).click();
+	await expect(rows).toHaveCount(100);
+	await expect(beside).toContainText('An order here does not say how many seats it changed. The account has 1 paid seat now.');
+	const axe = await new AxeBuilder({ page }).include('.quote').withTags(['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa', 'wcag22aa']).analyze();
+	expect(axe.violations).toEqual([]);
+	expect(await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth)).toBeLessThanOrEqual(0);
+	const confirm = page.getByRole('button', { name: 'Confirm test checkout' });
+	await confirm.click();
+	await expect(page.locator('form:invalid').filter({ has: confirm })).toHaveCount(1);
+	await page.getByLabel('I want another purchase besides these orders').check();
+	await expect(page.locator('form:invalid').filter({ has: confirm })).toHaveCount(0);
+	await expect(confirm).toBeInViewport();
+});
+
 test('a page that names the orders again asks again, also after the owner went back to it', async ({ page }) => {
 	await owner(page);
 	await page.goto(path + 'declined');
@@ -105,7 +133,7 @@ test('a page that names the orders again asks again, also after the owner went b
 	const fields = await confirm.evaluate((form: HTMLFormElement) => [...new FormData(form)] as [string, string][]);
 	const { account } = Object.fromEntries(fields);
 	await page.context().addCookies([{
-		name: `gannet_checkout_${account}+1-${crypto.randomUUID()}`, value: new URLSearchParams(fields.filter(([name]) => name !== 'shown')).toString(),
+		name: `gannet_checkout_${account}+1-${crypto.randomUUID()}`, value: new URLSearchParams(fields.filter(([name]) => name !== 'shown' && name !== 'seal')).toString(),
 		domain: 'localhost', path: '/account/billing'
 	}]);
 	await page.goto(path + 'declined');
