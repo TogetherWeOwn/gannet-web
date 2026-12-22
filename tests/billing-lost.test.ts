@@ -181,8 +181,10 @@ for (const [how, older] of Object.entries(left)) test(`a checkout that an earlie
 	for (const [name, value] of here.held) if (name.startsWith('gannet_checkout_')) here.held.set(name, older(value));
 	const { page: { retry, beside } } = await here.send(null);
 	assert.deepEqual([(retry as { action: { key: string } }).action.key, keys(beside)], [form.key, [first.key, other.key]]);
-	// Without a reading there is nothing to compare it with.
-	assert.equal((await here.send(null, { reads: false })).page.unchecked, true);
+	// Without a reading there is nothing to compare it with, so what that page has does not pass for a list.
+	const { page: blind } = await here.send(null, { reads: false });
+	assert.equal(blind.unchecked, true);
+	assert.deepEqual([(await here.send({ ...form, [list]: '', seal: (blind.seals as Fields)[form.key] ?? '', another: 'yes' })).status, state.orders.length], [409, 2]);
 	assert.deepEqual([(await here.send(form)).status, state.orders.length], [409, 2]);
 	assert.deepEqual([(await here.send({ ...form, another: 'yes' })).status, state.orders.length], [200, 3]);
 });
