@@ -119,6 +119,15 @@ test('what became of a checkout stays on the page until the owner sends a form f
 	}
 });
 
+test('what became of a checkout is shown to its own owner, and not to another one in the same browser', async () => {
+	const shared = core(), one = browser(page, shared), two = browser(page, shared, { user: 'owner-two' }), { form } = await one.quote(...topup);
+	await one.send(form, { fate: 'lost after Core', reads: false });
+	await one.send(null);
+	for (const [name, value] of one.held) two.held.set(name, value);
+	assert.equal((await two.send(null)).page.settled, null);
+	assert.deepEqual((await one.send(null)).page.settled, { key: form.key, recorded: true });
+});
+
 test('what an earlier build noted about an order counts for nothing, because it noted answers', async () => {
 	const here = browser(page), { form } = await here.quote(...topup);
 	await losses['its cookies are cleared'](here, form);
