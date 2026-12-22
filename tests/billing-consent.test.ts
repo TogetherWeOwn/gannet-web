@@ -43,6 +43,100 @@ for (const what of ['topup', 'seat'] as What[]) for (const end of ['moved', 'los
 	});
 }
 
+// The other purchase is a top-up as well, so its order is the last one of the kind. The page has to name the order of the same amount too.
+const amounts: [What, What][] = [['topup', 'small'], ['small', 'topup']], written = { topup: '$200 top-up', small: '$50 top-up', seat: 'seat' };
+
+for (const [first, other] of amounts) for (const end of ['answered', 'moved', 'lost before Core', 'lost after Core', 'gone'] as End[]) {
+	test(`a tick for a ${written[other]} ${end === 'moved' ? 'that Core refused' : `whose request was ${end}`} does not hide a lost ${written[first]}`, async () => {
+		const { here, core, orders, tries, judge } = start(page);
+		assert.equal((await tries(first, 'the same', 'gone')).bought, 1);
+		const [{ key }] = orders, between = await tries(other, 'another', end), kept = end !== 'moved' && end !== 'lost before Core';
+		assert.deepEqual([between.asked, between.bought], [[key], kept ? 1 : 0]);
+		for (const order of orders) if (order.state === 'pending') core.pay(order.key);
+		await here.send(null);
+		// The owner forgot the first purchase and tries it again.
+		const live = orders.map((order) => order.key);
+		assert.deepEqual(await tries(first, 'the same'), { asked: live, status: 409, bought: 0 });
+		assert.equal(orders.length, kept ? 2 : 1);
+		// Now the owner decides on one more, and gets one more.
+		assert.deepEqual(await tries(first, 'another'), { asked: live, status: 200, bought: 1 });
+		assert.equal((await tries(first, 'the same')).bought, 0);
+		assert.deepEqual([orders.length, judge()], [live.length + 1, []]);
+	});
+}
+
+const usd = (dollars: string) => ['topup', { amount: dollars }] as const;
+
+test('a lost and paid top-up is named with its amount, state and reference after a top-up of another amount, however the amount is typed', async () => {
+	for (const amount of ['200', '200.0', '200.00']) {
+		const { here, core, orders } = start(page), { form: lost } = await here.quote(...usd('200.00')), before = [...here.held];
+		await here.send(lost);
+		here.held.clear();
+		for (const [name, value] of before) here.held.set(name, value);
+		core.pay(lost.key);
+		const { form: small } = await here.quote(...usd('50'));
+		assert.equal((await here.send({ ...small, another: 'yes' })).status, 200);
+		core.pay(small.key);
+		const { data } = await here.send({ op: 'quote', kind: 'topup', amount });
+		assert.deepEqual(data.beside, [
+			{ key: lost.key, kind: 'topup', state: 'paid', due: '200.000000000000' }, { key: small.key, kind: 'topup', state: 'paid', due: '50.000000000000' }
+		]);
+		// Without a tick nothing goes to Core. With one there is one order more, also when the same form is sent again.
+		const { form } = await here.quote(...usd(amount)), plain = await here.send(form);
+		assert.deepEqual([plain.status, plain.sent, plain.data.reference, orders.length], [409, [], lost.key, 2]);
+		for (let n = 1; n <= 2; n++) assert.deepEqual([(await here.send({ ...form, another: 'yes' })).status, orders.length], [200, 3]);
+	}
+});
+
+test('each quote names the last top-up of its amount and the last one of all, whatever was bought in between', async () => {
+	const { here, core } = start(page), last = new Map<string, string>();
+	let newest: string | undefined;
+	for (const amount of ['200.00', '50.00', '75.00', '50.00', '10000.00', '200.00', '75.00', '200.00', '50.00', '50.00']) {
+		const { form, beside } = await here.quote(...usd(amount));
+		assert.deepEqual(beside, [...new Set([last.get(amount), newest])].filter((key) => key !== undefined), amount);
+		assert.equal((await here.send({ ...form, another: 'yes' })).status, 200);
+		core.pay(form.key);
+		last.set(amount, newest = form.key);
+	}
+});
+
+test('a top-up between two of one amount hides neither a refund, a decline nor a late payment', async () => {
+	const { here, core, orders, tries, judge } = start(page), named = async () => (await here.quote(...usd('200'))).beside;
+	await tries('topup', 'the same', 'gone');
+	await tries('small', 'another');
+	const [first, small] = orders;
+	core.pay(small.key);
+	// The first order still waits for payment, then it fails, and then its payment comes late.
+	assert.deepEqual(await named(), [first.key, small.key]);
+	core.decline(first.key);
+	assert.deepEqual((await here.send({ op: 'quote', kind: 'topup', amount: '200' })).data.beside, [first, small].map(({ key, kind, due }, n) => ({ key, kind, due, state: n ? 'paid' : 'failed' })));
+	await tries('topup', 'another');
+	const repeat = orders[2];
+	core.pay(repeat.key);
+	assert.deepEqual(await named(), [repeat.key]);
+	core.pay(first.key);
+	assert.deepEqual(await named(), [first.key, repeat.key]);
+	// The tick for the repeat goes with it, and a refunded order is no purchase to repeat.
+	core.refund(repeat.key);
+	assert.deepEqual(await named(), [first.key, small.key]);
+	core.refund(first.key);
+	assert.deepEqual([await named(), judge()], [[small.key], []]);
+});
+
+test('a tick on a quote that another tab has overtaken buys nothing, and the next quote names both orders', async () => {
+	for (const late of [false, true]) {
+		const { here, core, orders, tries } = start(page);
+		await tries('topup', 'the same', 'gone');
+		core.pay(orders[0].key);
+		const large = await here.quote(...usd('200')), small = await here.quote(...usd('50')), before = [...here.held];
+		assert.equal((await here.send({ ...small.form, another: 'yes' })).status, 200);
+		core.pay(small.form.key);
+		if (late) { here.held.clear(); for (const [name, value] of before) here.held.set(name, value); }
+		assert.deepEqual([(await here.send({ ...large.form, another: 'yes' })).status, orders.length], [409, 2]);
+		assert.deepEqual((await here.quote(...usd('200'))).beside, [orders[0].key, small.form.key]);
+	}
+});
+
 test('an order that waits for payment stays on the page after a tick for something else', async () => {
 	const { here, orders, tries } = start(page);
 	await tries('topup', 'the same');
