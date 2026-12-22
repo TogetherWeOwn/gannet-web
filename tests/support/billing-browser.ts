@@ -21,9 +21,11 @@ export function core() {
 		reload: { ...upgrade.reload, enabled: state.reload, amount: '10.000000000000', cap: '50.000000000000' },
 		invoices: [...upgrade.invoices, ...state.orders.map((order) => ({ ...order, grant: zero, refund: zero, settled: false }))]
 	});
+	const move = (to: string) => (key: string) => { state.orders.find((order) => order.key === key)!.state = to; state.revision++; };
 	return {
 		state, view,
-		pay(key: string) { state.orders.find((order) => order.key === key)!.state = 'paid'; state.revision++; },
+		// Core takes a late payment for a declined top-up, so `pay` works after `decline`.
+		pay: move('paid'), decline: move('failed'),
 		answer({ action, expected_revision }: { action: { op: string; key: string; purchase: { kind: string; amount?: string }; expected_due: string }; expected_revision?: number }) {
 			const bill = action.purchase?.amount ?? zero;
 			if (action.op === 'quote') return Response.json({ ...view(), quote: { bill, offset: zero, due: bill, grant: zero, reclaim: zero } });

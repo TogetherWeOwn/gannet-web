@@ -62,6 +62,17 @@ test('a paused build sends both stops, also beside an open checkout', async () =
 	}
 });
 
+test('a page of the paused build that nobody saw does not hide the order from the selling build', async () => {
+	for (const how of ['the answer to the retry', 'the reading that settles it']) {
+		const { state, sells, send } = owner(), a = buy(1);
+		await sells.send(a, { fate: how === 'the answer to the retry' ? 'lost before Core' : 'lost after Core', reads: false });
+		assert.equal((await send(how === 'the answer to the retry' ? a : null)).status, 200, how);
+		sells.core.pay(a.key);
+		const { form, beside } = await sells.quote('topup', { amount: '200.00' });
+		assert.deepEqual([beside, (await sells.send(form)).status, state.orders.length], [[a.key], 409, 1], how);
+	}
+});
+
 // The browser of the owner is not evidence by itself. Only the selling build can say that it sent a checkout.
 const written = (fields: Fields, extra: Fields = {}) => new URLSearchParams({ account: 'team-one', by: 'owner-one', ...fields, ...extra }).toString();
 const forgeries: Record<string, (left: string) => string> = {

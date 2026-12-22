@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import { test } from 'node:test';
 import * as page from '../src/routes/account/billing/+page.server.ts';
 import { browser, core, due, id, type Fields } from './support/billing-browser.ts';
@@ -7,14 +8,17 @@ const topup = ['topup', { amount: '200.00' }] as const;
 const purchases = { topup, 'a removed seat': ['remove_seats', { seats: '1' }], 'an added seat': ['add_seats', { seats: '1' }] } as const;
 const keys = (orders: unknown) => (orders as { key: string }[]).map((order) => order.key);
 
-// How a browser can end up without a word about a checkout that Core recorded.
+// How an owner can end up without a word about a checkout that Core recorded. In the last two, the browser has every answer and its
+// cookies, and nobody saw the page: the connection broke behind the headers, the tab was closed, or the page was loaded in advance.
 const losses: Record<string, (here: ReturnType<typeof browser>, form: Fields) => Promise<unknown>> = {
 	'its cookies are cleared': async ({ held, send }, form) => { await send(form, { fate: 'lost after Core', reads: false }); held.clear(); },
 	'its cookie cannot be read': async ({ held, send }, form) => {
 		await send(form, { fate: 'lost after Core', reads: false });
 		for (const [name, value] of held) held.set(name, value.replace(/expected_grant=[^&]*&/, ''));
 	},
-	'the answer never arrives': async ({ held, send }, form) => { const before = [...held]; await send(form, { fate: 'lost after Core', reads: false }); held.clear(); for (const [name, value] of before) held.set(name, value); }
+	'the answer never arrives': async ({ held, send }, form) => { const before = [...held]; await send(form, { fate: 'lost after Core', reads: false }); held.clear(); for (const [name, value] of before) held.set(name, value); },
+	'nobody sees the page that calls it recorded': async ({ send }, form) => { assert.equal((await send(form)).status, 200); },
+	'nobody sees the page that settles it': async ({ send }, form) => { await send(form, { fate: 'lost after Core', reads: false }); await send(null); }
 };
 
 for (const [what, [kind, more]] of Object.entries(purchases)) for (const [how, lose] of Object.entries(losses)) for (const paid of [false, true]) {
@@ -45,27 +49,90 @@ test('an order that waits for payment and that this browser was never told about
 	assert.deepEqual(keys((await told.send(null)).page.untold), []);
 });
 
-test('a second purchase after a clear answer needs no other step', async () => {
-	const here = browser(page);
-	for (let n = 1; n <= 3; n++) {
+test('an order is named until its owner chooses to buy beside it, and an order that waits for payment every time', async () => {
+	const here = browser(page), bought: string[] = [];
+	for (let n = 1; n <= 4; n++) {
 		const { form, beside } = await here.quote(...topup);
-		assert.deepEqual(beside, []);
-		assert.equal((await here.send(form)).status, 200);
+		assert.deepEqual(beside, bought.slice(-1));
+		assert.equal((await here.send({ ...form, another: 'yes' })).status, 200);
 		here.core.pay(form.key);
+		bought.push(form.key);
 	}
-	assert.equal(here.core.state.orders.length, 3);
-	// Beside an order that still waits for payment, it does.
+	assert.deepEqual(here.core.state.orders.map((order) => order.key), bought);
 	const { form } = await here.quote(...topup);
-	await here.send(form);
+	await here.send({ ...form, another: 'yes' });
+	for (let n = 1; n <= 2; n++) {
+		const { form: next, beside } = await here.quote(...topup);
+		assert.deepEqual(beside, [form.key]);
+		await here.send({ ...next, another: 'yes' }, { fate: 'lost before Core' });
+		here.core.state.revision++;
+		await here.send(null);
+	}
+});
+
+test('a payment that arrives after the page said that the order waits does not hide the order', async () => {
+	const here = browser(page), { form } = await here.quote(...topup);
+	assert.equal((await here.send(form)).status, 200);
+	here.core.pay(form.key);
+	const { form: again, beside } = await here.quote(...topup);
+	assert.deepEqual(beside, [form.key]);
+	assert.deepEqual([(await here.send(again)).status, here.core.state.orders.length], [409, 1]);
+});
+
+for (const [how, lose] of Object.entries({ 'its owner saw that': async () => {}, 'its answer was lost': losses['its cookies are cleared'] })) {
+	test(`a declined top-up is named before another one when ${how}, because a late payment still buys it`, async () => {
+		const here = browser(page), { state } = here.core, { form: a } = await here.quote(...topup);
+		if (how === 'its owner saw that') await here.send(a); else await lose(here, a);
+		here.core.decline(a.key);
+		assert.equal((await here.send(null)).page.state, 'owner');
+		const { form: b, beside } = await here.quote(...topup);
+		assert.deepEqual(beside, [a.key]);
+		assert.deepEqual([(await here.send(b)).status, state.orders.length], [409, 1]);
+		// The owner wants both. That choice was about a declined order, so a late payment is news once more.
+		assert.deepEqual([(await here.send({ ...b, another: 'yes' })).status, state.orders.length], [200, 2]);
+		here.core.pay(b.key);
+		assert.deepEqual((await here.quote(...topup)).beside, [b.key]);
+		here.core.pay(a.key);
+		assert.deepEqual((await here.quote(...topup)).beside, [a.key, b.key]);
+	});
+}
+
+test('a top-up that is declined after the owner chose to buy beside it is named again', async () => {
+	const here = browser(page), { form: a } = await here.quote(...topup);
+	await here.send(a);
+	const { form: b } = await here.quote(...topup);
+	await here.send({ ...b, another: 'yes' });
+	here.core.pay(b.key);
+	here.core.decline(a.key);
+	assert.deepEqual((await here.quote(...topup)).beside, [a.key, b.key]);
+});
+
+test('what became of a checkout stays on the page until the owner sends a form from it', async () => {
+	for (const recorded of [true, false]) {
+		const here = browser(page), { form } = await here.quote(...topup), settled = { key: form.key, recorded };
+		await here.send(form, { fate: recorded ? 'lost after Core' : 'lost before Core', reads: false });
+		if (!recorded) here.core.state.revision++;
+		// A page loaded in advance, a second tab, a return to the window.
+		for (let n = 1; n <= 3; n++) assert.deepEqual((await here.send(null)).page.settled, settled);
+		const { beside } = await here.quote(...topup);
+		assert.deepEqual([beside, (await here.send(null)).page.settled], [recorded ? [form.key] : [], null]);
+	}
+});
+
+test('what an earlier build noted about an order counts for nothing, because it noted answers', async () => {
+	const here = browser(page), { form } = await here.quote(...topup);
+	await losses['its cookies are cleared'](here, form);
+	here.core.pay(form.key);
+	here.held.set('gannet_orders_team-one', createHash('sha256').update('owner-one\n' + form.key).digest('hex').slice(0, 10));
 	assert.deepEqual((await here.quote(...topup)).beside, [form.key]);
 });
 
-test('a checkout that a later reading settled is not shown before another one', async () => {
-	const here = browser(page), { form } = await here.quote(...topup);
-	await here.send(form, { fate: 'lost after Core', reads: false });
-	assert.deepEqual((await here.send(null)).page.settled, { key: form.key, recorded: true });
-	here.core.pay(form.key);
-	assert.deepEqual((await here.quote(...topup)).beside, []);
+test('two tabs that hold a quote buy once, and the second one learns of the first order', async () => {
+	const here = browser(page), { form: a } = await here.quote(...topup), { form: b } = await here.quote(...topup);
+	await here.send(a);
+	here.core.pay(a.key);
+	assert.deepEqual([(await here.send(b)).status, here.core.state.orders.length], [409, 1]);
+	assert.deepEqual((await here.quote(...topup)).beside, [a.key]);
 });
 
 test('a checkout that an earlier build left is compared with the orders of the account before it is sent again', async () => {
@@ -85,29 +152,38 @@ test('a checkout that an earlier build left is compared with the orders of the a
 	assert.deepEqual([(await here.send({ ...retried, another: 'yes' })).status, state.orders.length], [200, 2]);
 });
 
-test('reloads and orders that failed or were refunded are not shown as earlier purchases', async () => {
+test('reloads, refunded orders and seats whose payment failed are not shown as earlier purchases', async () => {
 	const here = browser(page), { state } = here.core;
-	for (const [n, [kind, was]] of [['reload', 'pending'], ['renew', 'pending'], ['reload', 'paid'], ['topup', 'failed'], ['topup', 'refunded'], ['add_seats', 'paid']].entries()) {
+	for (const [n, [kind, was]] of [['reload', 'pending'], ['renew', 'pending'], ['reload', 'paid'], ['reload', 'failed'], ['topup', 'refunded'], ['add_seats', 'failed']].entries()) {
 		state.orders.push({ key: id(50 + n), kind, state: was, due });
 	}
 	assert.deepEqual((await here.quote(...topup)).beside, []);
+	assert.deepEqual((await here.quote(...purchases['an added seat'])).beside, []);
 	assert.deepEqual((await here.send(null)).page.untold, []);
 });
 
-test('what one owner was told says nothing to another one in the same browser', async () => {
+test('what one owner chose says nothing about another one in the same browser', async () => {
 	const shared = core(), one = browser(page, shared), { form } = await one.quote(...topup);
 	await one.send(form);
 	shared.pay(form.key);
+	const { form: next } = await one.quote(...topup);
+	await one.send({ ...next, another: 'yes' });
+	shared.pay(next.key);
 	const two = browser(page, shared, { user: 'owner-two' });
 	for (const [name, value] of one.held) two.held.set(name, value);
-	assert.deepEqual((await one.quote(...topup)).beside, []);
-	assert.deepEqual((await two.quote(...topup)).beside, [form.key]);
+	assert.deepEqual((await one.quote(...topup)).beside, [next.key]);
+	assert.deepEqual((await two.quote(...topup)).beside, [form.key, next.key]);
 });
 
-test('a confirmation from a page of an earlier build is not sent', async () => {
-	const here = browser(page), { form: { beside, ...older } } = await here.quote(...topup);
-	const { status, sent, data } = await here.send(older);
-	assert.deepEqual([beside, status, sent, data.reference], ['', 409, [], older.key]);
+test('a confirmation from a page of an earlier build is not sent, whatever orders that page named', async () => {
+	const here = browser(page), { form: first } = await here.quote(...topup);
+	await here.send(first);
+	here.core.pay(first.key);
+	const { form } = await here.quote(...topup), older = Object.fromEntries(Object.entries(form).filter(([name]) => name !== 'beside' && name !== 'named'));
+	for (const said of [{}, { beside: '' }, { beside: first.key, another: 'yes' }]) {
+		const { status, sent, data } = await here.send({ ...older, ...said } as Fields);
+		assert.deepEqual([status, sent, data.reference], [409, [], form.key]);
+	}
 });
 
 test('no message says that a change was not sent, because an earlier copy of it can still be on its way', async () => {
