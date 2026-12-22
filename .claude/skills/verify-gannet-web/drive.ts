@@ -21,20 +21,20 @@ const current = doctor ? all[0] : all.find((a) => a.id === account);
 if (!current) throw Error(`Use one of ${all.map((a) => a.id).join(', ')}`);
 
 function ledger(path: string): Row[] | null {
-	switch (path) {
+	const { pathname, searchParams } = new URL(path, url);
+	switch (pathname) {
 		case '/': return pricingRows();
 		case '/account': return current!.accountRows();
 		case '/account/computers': return current!.computerRows();
 		case '/account/billing': return current!.role === 'owner' ? current!.billingRows() : [];
 	}
-	const { pathname, searchParams } = new URL(path, url);
 	if (pathname === '/start') {
 		const plan = (searchParams.get('plan') ?? 'usd20') as keyof typeof PLANS;
 		const seats = searchParams.get('seats') ?? '1';
 		// Only Rust's examples have a quote. The site never works one out.
 		return startRows(plan, `quotes/${plan}x${seats}.json` in fixtures[version] ? Number(seats) : null, MODELS.find((m) => m.id === searchParams.get('model')) ?? MODELS[0]);
 	}
-	const request = searchParams.get('request') ?? /^\/receipts\/([^/]+)$/.exec(pathname)?.[1];
+	const request = pathname === '/receipts' ? searchParams.get('request') : /^\/receipts\/([^/]+)$/.exec(pathname)?.[1];
 	return request && current!.histories.some((h) => h.request === request) ? current!.receiptRows(request) : null;
 }
 

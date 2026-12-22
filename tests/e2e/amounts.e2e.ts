@@ -28,7 +28,7 @@ async function open(page: Page, account: string) {
 	await expect(page.getByTestId('account-context').locator('p code')).toHaveText(account);
 }
 
-const receiptPath = (request: string) => (request === '.' ? '/receipts?request=.' : `/receipts/${request}`);
+const receiptPath = (request: string) => (/^\.\.?$/.test(request) ? `/receipts?request=${request}` : `/receipts/${request}`);
 
 test('an amount matches only with its own sign and its exact value', async ({ page }) => {
 	const data = (value: string, text: string) => `<dl><dt>Wallet</dt><dd><data value="${value}">${text}</data></dd></dl>`;

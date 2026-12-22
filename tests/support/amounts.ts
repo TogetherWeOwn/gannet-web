@@ -59,20 +59,23 @@ export async function startSite(accounts: Account[]) {
 }
 
 // Every amount on the page in reading order, with the text of the row that it is in. An amount that a form sends counts
-// too. A row is wrong if its amount is not visible, or if the exact value behind the text is another one.
+// too. A sign is part of its amount. A row is wrong if its amount is not visible, or if the exact value behind the text is
+// another one.
 export async function readRows(page: Page): Promise<{ text: string; amounts: string[] }[]> {
 	return page.evaluate(() => {
 		const rows = new Map<Element, { text: string; amounts: string[] }>();
 		const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_ELEMENT | NodeFilter.SHOW_TEXT);
 		const plain = (text: string) => text.replace(/\s+/g, ' ').trim();
-		const cents = (text: string) => text.replace(/[^\d.]/g, '').replace(/^0+(?=\d)/, '').replace(/0+$/, '');
+		// The text that the page must show for an exact value. A value that the contract does not allow has none.
+		const shown = (value: string) => {
+			const [, whole, fraction] = /^(\d+)\.(\d{12})$/.exec(value) ?? [];
+			return whole && `$${BigInt(whole).toLocaleString('en-US')}.${fraction.slice(0, 2)}${fraction.slice(2).replace(/0+$/, '')}`;
+		};
 		for (let node = walker.nextNode(); node; node = walker.nextNode()) {
 			const el = node instanceof HTMLElement ? node : node.parentElement!;
-			if (node instanceof HTMLInputElement && node.type === 'hidden' && /^\d+\.\d{12}$/.test(node.value)) {
+			if (node instanceof HTMLInputElement && node.type === 'hidden' && /^-?\d+\.\d{12}$/.test(node.value)) {
 				const op = node.form?.querySelector<HTMLInputElement>('input[name=op]')?.value;
-				const [whole, fraction] = node.value.split('.');
-				const amount = `$${BigInt(whole).toLocaleString('en-US')}.${fraction.slice(0, 2)}${fraction.slice(2).replace(/0+$/, '')}`;
-				rows.set(node, { text: `${node.name} ${op}`, amounts: [amount] });
+				rows.set(node, { text: `${node.name} ${op}`, amounts: [shown(node.value) ?? node.value] });
 			}
 			const money = node instanceof HTMLDataElement || (node instanceof Text && /\p{Sc}(?!\.\D|[:[])/u.test(node.data) && !el.closest('pre, script, style'));
 			if (!money) continue;
@@ -80,9 +83,9 @@ export async function readRows(page: Page): Promise<{ text: string; amounts: str
 			if (rows.has(box)) continue;
 			const term = box.tagName === 'DD' ? (box.previousElementSibling as HTMLElement).innerText + ' ' : '';
 			const text = plain(term + box.innerText);
-			const amounts = (text.match(/\p{Sc}\s?-?[\d.,]*\d/gu) ?? []).map(String);
+			const amounts = (text.match(/\(\p{Sc}[\d.,]*\d\)|(?:[\p{Pd}\p{Sm}]\s?)?\p{Sc}\s?-?[\d.,]*\d/gu) ?? []).map(String);
 			for (const data of box.querySelectorAll('data')) {
-				if (cents(data.value) !== cents(data.innerText)) amounts.push(`${data.innerText} stands for ${data.value}`);
+				if (data.innerText !== shown(data.value)) amounts.push(`${data.innerText} stands for ${data.value}`);
 			}
 			if (!(box.closest('select') ?? box).checkVisibility()) amounts.push('not visible');
 			rows.set(box, { text, amounts });

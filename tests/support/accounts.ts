@@ -173,7 +173,8 @@ export class Account {
 
 	refund(history: History, amount: Pico): void {
 		const settled = history.entries.find((e) => e.status === 'settled')!;
-		const paid = settled.charged.wallet;
+		const returned = history.entries.reduce((sum, e) => (e.status === 'corrected' ? sum + e.refunded.wallet : sum), 0n);
+		const paid = settled.charged.wallet - returned;
 		const refunded = { wallet: amount < paid ? amount : paid, monthly: 0n };
 		refunded.monthly = amount - refunded.wallet;
 		this.#post(history, `refund-${history.entries.length}:${hash(history.request)}`,
@@ -416,7 +417,7 @@ const OUTCOMES = ['settled', 'held', 'pending', 'released', 'denied', 'reconcile
 type Outcome = (typeof OUTCOMES)[number];
 
 // One account for each plan, with every outcome and every kind of job that the plan allows. The seed changes only the
-// models, quantities, durations and order. The other accounts hold the edges: nothing yet, a member's view, the largest
+// models, quantities, durations and order. The other accounts hold the edges: no history yet, a member's view, the largest
 // amount and leading zeros, which the contract allows.
 export function accounts(seed: number): Account[] {
 	const random = randomFrom(seed);
@@ -439,7 +440,7 @@ function fill(account: Account, turn: number, random: Random): Account {
 	const fee = (n: number) => dollars(START_FEES[(turn + n) % START_FEES.length]);
 	const size = (n: number) => sizes[(turn + n) % sizes.length];
 	const calls = OUTCOMES.toSorted(() => random(0, 1) - 0.5);
-	calls.slice(0, 5).forEach((outcome, i) => account.call(i ? `call-${i}` : '.', outcome, random));
+	calls.slice(0, 5).forEach((outcome, i) => account.call(['.', '..'][i] ?? `call-${i}`, outcome, random));
 	account.job('job-a', size(0), fee(1), random(60, 7200), { state: 'removed', after: random(1, 60) });
 	account.job('job-b', size(1), fee(2), 3600, { state: 'removed', after: 0, refund: true });
 	account.job('job-c', size(2), fee(3), 3600, { state: 'refused' });
