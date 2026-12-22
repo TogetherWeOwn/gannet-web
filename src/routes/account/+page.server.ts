@@ -1,4 +1,3 @@
-import { chatCommand } from '#lib/command.ts';
 import { catalog } from '#lib/server/core.ts';
 import { changeKey, resolveTicket } from '#lib/server/gateway.ts';
 import { error, fail, redirect, type RequestEvent } from '@sveltejs/kit';
@@ -16,7 +15,7 @@ export const load = async (event) => {
 	const controls = {
 		checkedAt, requestId, keys: member?.dashboard.keys,
 		model: member && catalog.models.find((m) => m.id === 'deepseek-v4.1-flash-1214'),
-		command: member && chatCommand(event.url.origin, requestId)
+		origin: event.url.origin
 	};
 	const l = await ledger(event, core, receiptScenario(event.url, core));
 	const receipts = l.receipts.map((r) => ({ request: r.request, event: r.event, sequence: r.sequence, status: r.status, ...headline(r) }));
