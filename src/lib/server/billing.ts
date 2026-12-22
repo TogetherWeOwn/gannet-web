@@ -51,18 +51,18 @@ export function stops(action: Action): action is Stop {
 }
 
 // Core answers an accepted change with the whole account. The change is confirmed only if that account shows it.
-// Beside an open checkout it must also be later than the change and fit that checkout. If both were sent at one revision,
+// Beside open checkouts it must also be later than the change and fit each of them. If both were sent at one revision,
 // Core took only one of them, and a stop that it took leaves no invoice for that checkout.
-export function confirms(billing: Billing, action: Action, revision: number, open: Attempt | null, sent: Stop['op'][]): boolean {
+export function confirms(billing: Billing, action: Action, revision: number, open: Saved[]): boolean {
 	const { reload } = billing;
-	if (open && stops(action)) {
-		const said = verdict(billing, open);
-		if (billing.revision <= revision || said === 'unclear' || (said === 'recorded' && open.revision === revision)) return false;
+	if (stops(action)) for (const { attempt } of open) {
+		const said = verdict(billing, attempt);
+		if (billing.revision <= revision || said === 'unclear' || (said === 'recorded' && attempt.revision === revision)) return false;
 	}
 	switch (action.op) {
 		case 'view': return true;
 		case 'quote': return billing.quote !== null;
-		case 'checkout': return verdict(billing, { action, revision }, sent) === 'recorded';
+		case 'checkout': return verdict(billing, { action, revision }, open.find((o) => repeats(o.attempt, action, revision))?.sent) === 'recorded';
 		case 'cancel':
 		case 'disable': return stopped(billing, action.op);
 		case 'downgrade': return billing.downgrade === action.tier;
@@ -154,36 +154,64 @@ export function command(form: FormData, account: string, by: string): Action {
 	}
 }
 
-// A checkout with no clear answer, kept in the owner's browser. It can only be sent again
-// with the same reference, amounts and revision, so Core records it at most once. Beside it are the stops that were sent
-// at its revision and not refused. An earlier build of this page ignores them.
-export function uncertain(cookies: Cookies, account: string, by: string) {
-	const name = 'gannet_checkout_' + encodeURIComponent(account);
+// A checkout with no clear answer, as this request found it in the owner's browser. `sent` has the stops that were sent at its
+// revision and not refused, `at` is when the checkout was last sent, and `names` are the cookies that hold it.
+export type Saved = { attempt: Attempt; sent: Stop['op'][]; at: string; names: string[] };
+
+// Checkouts with no clear answer, kept in the owner's browser. Each can only be sent again with the same reference, amounts
+// and revision, so Core records it at most once. Tabs overlap, and their answers can arrive in any order. So an answer never
+// writes over a cookie: it saves under a name that nothing else uses, and removes only the names that its own request carried.
+// Then the browser ends up with the same checkouts in every order.
+// An earlier build kept one checkout, under the plain name. It is read like the others and goes the same way. A caller that
+// cannot list its cookies has only that name.
+export function uncertain(cookies: Pick<Cookies, 'get' | 'set' | 'delete'> & Partial<Pick<Cookies, 'getAll'>>, account: string, by: string) {
+	const plain = 'gannet_checkout_' + encodeURIComponent(account);
 	const options = { path: '/account/billing', httpOnly: true, sameSite: 'lax' } as const;
-	function read(): Attempt | null {
+	function parse(text: string | undefined): Pick<Saved, 'attempt' | 'sent'> | null {
 		try {
-			const form = new FormData();
-			for (const [field, value] of new URLSearchParams(cookies.get(name))) form.append(field, value);
+			const fields = new URLSearchParams(text), form = new FormData();
+			for (const [field, value] of fields) form.append(field, value);
 			const action = command(form, account, by);
-			return action.op === 'checkout' ? { action, revision: revision(form) } : null;
+			const sent = fields.getAll('stop').filter((op) => op === 'cancel' || op === 'disable');
+			return action.op === 'checkout' ? { attempt: { action, revision: revision(form) }, sent } : null;
 		} catch {
 			return null;
 		}
 	}
-	// Only for a checkout of this owner. A cookie that `read` ignores has nothing to say about the next one either.
-	const sent = () => read() ? new URLSearchParams(cookies.get(name)).getAll('stop').filter((op) => op === 'cancel' || op === 'disable') : [];
-	function keep({ action: { purchase, ...action }, revision }: Attempt, stops = sent()) {
+	// The latest first. Core takes one command for each revision, so only checkouts of the last revision can still be taken.
+	const open: Saved[] = [], now = Date.now();
+	for (const { name, value } of cookies.getAll?.() ?? [{ name: plain, value: cookies.get(plain) }]) {
+		// `encodeURIComponent` leaves no plus sign, so this never matches the cookie of another account.
+		const found = name === plain || name.startsWith(plain + '+') ? parse(value) : null;
+		if (!found) continue;
+		const [at] = name.slice(plain.length + 1).split('-', 1);
+		const same = open.find(({ attempt: { action, revision } }) => repeats(found.attempt, action, revision));
+		if (!same) open.push({ ...found, at, names: [name] });
+		else Object.assign(same, { sent: [...new Set([...same.sent, ...found.sent])], at: same.at > at ? same.at : at, names: [...same.names, name] });
+	}
+	open.sort((a, b) => b.attempt.revision - a.attempt.revision || b.at.localeCompare(a.at));
+
+	function forget({ names }: Pick<Saved, 'names'>) {
+		for (const name of names) cookies.delete(name, options);
+	}
+	function save({ attempt: { action: { purchase, ...action }, revision }, sent, at, names }: Saved) {
 		const fields = Object.entries({ account, by, revision, ...purchase, ...action }).map(([field, value]) => [field, String(value)]);
-		cookies.set(name, new URLSearchParams([...fields, ...stops.map((op) => ['stop', op])]).toString(), options);
+		forget({ names });
+		cookies.set(cookies.getAll ? `${plain}+${at}-${crypto.randomUUID()}` : plain,
+			new URLSearchParams([...fields, ...sent.map((op) => ['stop', op])]).toString(), options);
 	}
 	return {
-		read, sent, keep,
-		stop(op: Stop['op'], revision: number) {
-			const open = read();
-			if (open?.revision === revision) keep(open, [...new Set([...sent(), op])]);
+		open, forget,
+		keep(attempt: Attempt) {
+			const same = open.find((o) => repeats(o.attempt, attempt.action, attempt.revision));
+			save({ sent: [], names: [], ...same, attempt, at: String(now) });
 		},
-		forget(key: string) {
-			if (read()?.action.key === key) cookies.delete(name, options);
+		stop(op: Stop['op'], revision: number) {
+			for (const o of open) if (o.attempt.revision === revision && !o.sent.includes(op)) save({ ...o, sent: [...o.sent, op] });
+		},
+		// Overlapping answers can leave the same checkout under several names.
+		merge(o: Saved) {
+			if (o.names.length > 1) save(o);
 		}
 	};
 }

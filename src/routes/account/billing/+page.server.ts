@@ -16,20 +16,24 @@ export const load = async (event) => {
 	if (call) {
 		const { account, user } = owner(event.locals);
 		const saved = uncertain(event.cookies, account.id, user.id);
-		const last = saved.read();
-		// Nothing is shown from a reading that failed or contradicts the open checkout. That checkout stays open.
-		const unavailable = { state: 'unavailable' as const, ...(last && { retry: last }) };
+		// Only checkouts of the last revision can still be taken, so only those are offered again.
+		const [last, ...others] = saved.open.map(({ attempt }) => attempt).filter(({ revision }, _, [first]) => revision === first.revision);
+		// Nothing is shown from a reading that failed or contradicts an open checkout. Every checkout stays open then.
+		const unavailable = { state: 'unavailable' as const, ...(last && { retry: last }), ...(others.length && { others }) };
 		if (!account.core) return unavailable;
 		try {
 			const action = { op: 'view' } as const;
 			const response = await call(account.core, user.id, action);
 			if (!response.ok) return unavailable;
 			const billing = readBilling(await exactJson(response), account.core, action);
-			const said = last && verdict(billing, last, saved.sent());
-			if (said === 'unclear') return unavailable;
-			const settled = last && said !== 'open' ? { key: last.action.key, recorded: said === 'recorded' } : null;
-			if (settled) saved.forget(settled.key);
-			return { state: 'owner' as const, billing, plans, key: crypto.randomUUID(), retry: settled ? null : last, settled };
+			const read = saved.open.map((o) => ({ ...o, said: verdict(billing, o.attempt, o.sent) }));
+			if (read.some(({ said }) => said === 'unclear')) return unavailable;
+			for (const o of read) if (o.said === 'open') saved.merge(o); else saved.forget(o);
+			const [retry = null, ...more] = read.filter(({ said }) => said === 'open').map(({ attempt }) => attempt);
+			// A purchase that was made matters more to the owner than one that was not.
+			const told = read.find(({ said }) => said === 'recorded') ?? read.find(({ said }) => said === 'refused');
+			const settled = told ? { key: told.attempt.action.key, recorded: told.said === 'recorded' } : null;
+			return { state: 'owner' as const, billing, plans, key: crypto.randomUUID(), retry, others: more, settled };
 		} catch {
 			return unavailable;
 		}
@@ -58,21 +62,21 @@ export const actions = {
 			return fail(400, { message: 'Check the account and values. Enter dollars with up to two decimal places and whole seats. To confirm a change, preview it again.' });
 		}
 		const saved = uncertain(event.cookies, account.id, user.id);
-		const open = saved.read();
-		// Core may already have the open checkout, even if the last reading did not show it. Until that is clear, only the
+		const same = saved.open.find((o) => repeats(o.attempt, action, expected));
+		// Core may already have an open checkout, even if the last reading did not show it. Until that is clear, only the
 		// very same checkout is sent again. Any other purchase or plan change could buy twice or replace the original.
-		if (open && !stops(action) && !repeats(open, action, expected)) {
+		if (saved.open.length && !stops(action) && !same) {
 			return fail(409, {
 				account: account.id, by: user.id,
 				message: 'An earlier checkout has no clear result yet. This change was not sent. Refresh billing to check that checkout.',
-				reference: open.action.key
+				reference: saved.open[0].attempt.action.key
 			});
 		}
 		try {
 			const response = await call(account.core, user.id, action, expected);
 			if (response.status >= 400 && response.status < 500) {
 				const { message, recorded } = await refusal(response, action);
-				if (action.op === 'checkout' && recorded === 'no') saved.forget(action.key);
+				if (same && recorded === 'no') saved.forget(same);
 				if (recorded === 'no' || (action.op !== 'checkout' && !stops(action))) return fail(409, { message });
 			}
 			if (!response.ok) throw new Error();
@@ -83,7 +87,7 @@ export const actions = {
 					purchase: action.purchase, quote: current.quote, revision: current.revision
 				};
 			}
-			if (!confirms(current, action, expected!, open, saved.sent())) throw new Error();
+			if (!confirms(current, action, expected!, saved.open)) throw new Error();
 			if (stops(action)) saved.stop(action.op, expected!);
 			const accepted = { account: account.id, by: user.id, accepted: action.op, key: 'key' in action ? action.key : null };
 			return action.op === 'checkout' ? accepted : { ...accepted, revision: current.revision };

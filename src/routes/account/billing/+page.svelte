@@ -55,8 +55,8 @@
 {#snippet unresolved({ action, revision }: Attempt)}
 	{@const p = action.purchase}
 	{@const seats = 'seats' in p ? p.seats + (p.seats === 1 ? ' seat' : ' seats') : ''}
-	<section class="panel" aria-labelledby="unresolved" data-testid="unresolved">
-		<h2 id="unresolved">Checkout without a clear result</h2>
+	<section class="panel" aria-labelledby="unresolved-{action.key}" data-testid="unresolved">
+		<h2 id="unresolved-{action.key}">Checkout without a clear result</h2>
 		<p>{invoiceKind[p.kind]}{seats && ', ' + seats}, {usd(action.expected_due)} due. Reference <code>{action.key}</code></p>
 		<p>
 			Billing may have recorded it or not. {@render refresh('Check its status')} as often as you like. Checking changes nothing.
@@ -85,6 +85,11 @@
 		</p>
 		{@render checkout(p, action.expected_due, action.expected_offset, action.expected_grant, action.expected_reclaim, action.key, revision, 'Retry this checkout')}
 	</section>
+{/snippet}
+
+{#snippet waiting(attempts: Attempt[])}
+	{#if attempts.length > 1}<p>Billing can record only one of these {attempts.length} checkouts.</p>{/if}
+	{#each attempts as attempt (attempt.action.key)}{@render unresolved(attempt)}{/each}
 {/snippet}
 
 {#snippet updated(revision?: number)}
@@ -123,8 +128,9 @@
 	</p>
 	{@render updated(b.revision)}
 	{#if data.retry}
-		{@render unresolved(data.retry)}
-	{:else if data.settled && !(result && 'accepted' in result && result.accepted === 'checkout')}
+		{@render waiting([data.retry, ...data.others])}
+	{/if}
+	{#if data.settled && (data.retry || !(result && 'accepted' in result && result.accepted === 'checkout'))}
 		<p class="panel" data-testid="settled">
 			{#if data.settled.recorded}
 				Billing recorded checkout <code>{data.settled.key}</code>. Its invoice below shows the payment status.
@@ -333,7 +339,7 @@
 		{#if data.state === 'unavailable'}
 			{@render updated()}
 			<p role="alert" class="panel alert">Billing is unavailable. Refresh to check the latest balance and invoices.</p>
-			{#if 'retry' in data && data.retry}{@render unresolved(data.retry)}{/if}
+			{#if data.retry}{@render waiting([data.retry, ...(data.others ?? [])])}{/if}
 		{:else if data.state === 'incomplete'}
 			<Unreadable what="Billing amounts" required={data.required} failures={data.failures} />
 		{:else if data.balance}

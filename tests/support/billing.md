@@ -18,7 +18,7 @@ HTTP-only cookie for the billing page. Until its result is clear, the server sen
 purchase, downgrade or reload amount, also not from an older tab, and no retry with any
 other field. The page hides those forms, says what a retry would do and links to a plain
 read of the account. Core records a checkout only at the revision of its quote, and that
-raises the revision. So the cookie goes once a later revision shows its invoice with the
+raises the revision. So its cookie goes once a later revision shows its invoice with the
 same kind and amount due, a later revision shows no invoice with its key, or Core says
 that it recorded nothing. Any other refusal, such as an expired grant, keeps it. A reading
 that is older than the quote, that already has the invoice at the revision of the quote,
@@ -39,14 +39,28 @@ Core takes one command for each revision. So a stop and a checkout that were sen
 revision cannot both be recorded. If the answer to the stop also has the invoice, Web reports
 neither. The cookie keeps the name of each such stop that Core did not refuse. If the very next
 revision then shows the invoice and that stop, a refresh or a retry settles nothing, and the
-retry stays. A later revision can have both, because a stop can be sent again. An earlier
-build of the page ignores the added field.
+retry stays. A later revision can have both, because a stop can be sent again.
+
+Tabs overlap, and the browser applies their answers in the order in which they arrive. So each
+answer saves a checkout in a cookie with a name of its own, and removes only the cookies that
+its own request carried. A late answer about one checkout cannot touch another one, or a later
+attempt of the same one. The name also has the time at which the checkout was last sent. If
+two tabs sent checkouts at one revision and neither has a clear answer, the page offers both,
+the later one first, and Core takes only one. If a late answer brings back a checkout that was
+settled, the next reading settles it again. The next reading also joins the cookies that
+overlapping answers left for one checkout.
+
+An earlier build kept one checkout for each account, in `gannet_checkout_` and the account.
+This build reads that cookie too, and replaces it when the checkout is sent again. An earlier
+build does not read the new names. After a rollback its page does not offer those checkouts
+and does not hold back other purchases. The invoices still show what Core recorded, and the
+checkouts are offered again when this build returns in the same browser session.
 
 An owner does not have to retry. Nothing expires, and nothing can withdraw the checkout.
 Only Core can say that it will never take it, and it has no command for that. So the
 checkout stays open in that browser until one of the events above. Until then the owner
 can use those two controls there, but not buy or change anything else. Closing the browser
-drops the cookie and settles nothing.
+drops the cookies and settles nothing.
 
 A confirmation returns all four quoted amounts, including the future invoice
 credit for removed seats. A form without one of them is refused before any

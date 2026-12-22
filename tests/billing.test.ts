@@ -27,6 +27,7 @@ function browser() {
 	return {
 		held,
 		get: (name: string) => held.get(name)?.value,
+		getAll: () => [...held].map(([name, { value }]) => ({ name, value })),
 		set: (name: string, value: string, options: Record<string, unknown>) => void held.set(name, { value, options }),
 		delete: (name: string) => void held.delete(name)
 	};
