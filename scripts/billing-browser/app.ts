@@ -20,7 +20,10 @@ export async function serve(env: BillingBindings) {
 	const config = (): InlineConfig => ({
 		configFile: false,
 		logLevel: 'error',
-		define: { __GANNET_TEST_IDENTITY__: 'false' },
+		define: {
+			__GANNET_TEST_IDENTITY__: 'false',
+			__GANNET_PURCHASES_PAUSED__: JSON.stringify(process.env.GANNET_PURCHASES_PAUSED === '1')
+		},
 		plugins: [
 			{
 				name: 'paired-test-identity', enforce: 'pre',

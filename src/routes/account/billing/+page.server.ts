@@ -1,5 +1,5 @@
 import { fail } from '@sveltejs/kit';
-import { command, confirms, exactJson, plans, readBilling, refusal, repeats, revision, stops, transport, uncertain, verdict } from '#lib/server/billing.ts';
+import { command, confirms, exactJson, paused, plans, readBilling, refusal, repeats, revision, stops, transport, uncertain, verdict } from '#lib/server/billing.ts';
 import type { Action } from '#lib/billing.ts';
 import { error } from '@sveltejs/kit';
 import { ledger, receiptScenario } from '#lib/server/ledger.ts';
@@ -33,7 +33,7 @@ export const load = async (event) => {
 			// A purchase that was made matters more to the owner than one that was not.
 			const told = read.find(({ said }) => said === 'recorded') ?? read.find(({ said }) => said === 'refused');
 			const settled = told ? { key: told.attempt.action.key, recorded: told.said === 'recorded' } : null;
-			return { state: 'owner' as const, billing, plans, key: crypto.randomUUID(), retry, others: more, settled };
+			return { state: 'owner' as const, billing, plans, key: crypto.randomUUID(), retry, others: more, settled, ...(paused && { paused }) };
 		} catch {
 			return unavailable;
 		}
@@ -70,6 +70,15 @@ export const actions = {
 				account: account.id, by: user.id,
 				message: 'An earlier checkout has no clear result yet. This change was not sent. Refresh billing to check that checkout.',
 				reference: saved.open[0].attempt.action.key
+			});
+		}
+		// Older tabs and late answers can still offer a purchase to a paused build.
+		if (paused && !stops(action) && !same) {
+			return fail(409, {
+				account: account.id, by: user.id,
+				message: 'New purchases and plan changes are paused. This change was not sent.'
+					+ (action.op === 'checkout' ? ' If an invoice below has this reference, billing recorded it earlier.' : ''),
+				reference: action.op === 'checkout' ? action.key : null
 			});
 		}
 		try {

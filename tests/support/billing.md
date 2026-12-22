@@ -53,8 +53,16 @@ overlapping answers left for one checkout.
 An earlier build kept one checkout for each account, in `gannet_checkout_` and the account.
 This build reads that cookie too, and replaces it when the checkout is sent again. An earlier
 build does not read the new names. After a rollback its page does not offer those checkouts
-and does not hold back other purchases. The invoices still show what Core recorded, and the
-checkouts are offered again when this build returns in the same browser session.
+and does not hold back other purchases, so it can sell the same thing again. Do not roll back
+to it.
+
+Roll back to `npm run build:paused` instead. It is this source with purchases switched off. It
+reads the same cookies and offers each open checkout again, sends both stops, and refuses every
+other purchase, quote, downgrade and reload amount before a request, also from an older tab.
+Answers may cross the change in either direction. A form that the owner sends again after its
+first answer was lost for good is refused too, and names the reference to look for in the
+invoices. This build cannot replace a mistake in the cookies themselves, because both share them.
+An ordinary build sells as before.
 
 An owner does not have to retry. Nothing expires, and nothing can withdraw the checkout.
 Only Core can say that it will never take it, and it has no command for that. So the

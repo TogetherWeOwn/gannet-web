@@ -242,7 +242,12 @@
 		<p>No invoices yet.</p>
 	{/if}
 
-	{@const buying = !b.review && !data.retry}
+	{@const buying = !b.review && !data.retry && !data.paused}
+	{#if data.paused}
+		<p class="panel" data-testid="paused">
+			New purchases and plan changes are paused. Open invoices can still be paid.{stops && ` You can still ${stops}.`}
+		</p>
+	{/if}
 	{#if buying || renews}<h2>Plan and seats</h2>{/if}
 	{#if buying}
 		<p>Resolve open holds before a plan change. New seats receive prorated credit. Remove only unused seats.</p>

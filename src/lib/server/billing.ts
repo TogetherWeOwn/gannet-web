@@ -216,6 +216,9 @@ export function uncertain(cookies: Pick<Cookies, 'get' | 'set' | 'delete'> & Par
 	};
 }
 
+// `npm run build:paused` sells nothing new. It replaces a selling build without losing the checkouts that build left open.
+export const paused = typeof __GANNET_PURCHASES_PAUSED__ === 'boolean' && __GANNET_PURCHASES_PAUSED__;
+
 export function transport({ platform, locals, url }: { platform?: unknown; locals: App.Locals; url: URL }) {
 	if (typeof __GANNET_TEST_IDENTITY__ === 'boolean' && __GANNET_TEST_IDENTITY__) {
 		const example = url.searchParams.get('billing');
