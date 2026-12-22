@@ -1,5 +1,6 @@
 // Every amount on every page of an account must be the one in that account's ledger, in dollars, beside its own label.
 // A page may show no other amount. GANNET_SEED picks other accounts.
+import { isDeepStrictEqual } from 'node:util';
 import { expect, test, type Page } from '@playwright/test';
 import { fixtures, version } from '@gannet/contract';
 import { accounts, MODELS, pricingRows, readRust, receiptRows, startRows, type Row } from '../support/accounts.ts';
@@ -28,6 +29,24 @@ async function open(page: Page, account: string) {
 }
 
 const receiptPath = (request: string) => (request === '.' ? '/receipts?request=.' : `/receipts/${request}`);
+
+test('an amount matches only with its own sign and its exact value', async ({ page }) => {
+	const data = (value: string, text: string) => `<dl><dt>Wallet</dt><dd><data value="${value}">${text}</data></dd></dl>`;
+	const reads = async (html: string, amount: string) => {
+		await page.setContent(html);
+		const ledger = [{ amounts: [amount], labels: ['Wallet'] }];
+		return isDeepStrictEqual(against(ledger, await readRows(page)), ledger);
+	};
+	for (const [value, text] of [
+		['20.000000000000', '$20.00'], ['00020.000000000000', '$20.00'], ['0.000760000000', '$0.00076'], ['1234.567890123456', '$1,234.567890123456']
+	]) expect(await reads(data(value, text), text), `${text} for ${value}`).toBe(true);
+	for (const [value, text] of [
+		['-20.000000000000', '$20.00'], ['20.000000000000', '-$20.00'], ['-20.000000000000', '-$20.00'], ['20.000000000000', '\u2212$20.00'],
+		['20.000000000000', '($20.00)'], ['20.000000000001', '$20.00'], ['20.0', '$20.00']
+	]) expect(await reads(data(value, text), '$20.00'), `${text} for ${value}`).toBe(false);
+	expect(await reads('<p>Wallet: -$20.00 was released.</p>', '$20.00')).toBe(false);
+	expect(await reads(data('20.000000000000', '$20.00') + '<input type="hidden" value="-20.000000000000">', '$20.00')).toBe(false);
+});
 
 for (const account of all) {
 	test(`${account.id}: every page shows its ledger`, async ({ page, isMobile }) => {
