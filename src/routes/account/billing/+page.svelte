@@ -74,7 +74,7 @@
 		<input type="hidden" name="expected_offset" value={offset} />
 		<input type="hidden" name="expected_grant" value={grant} />
 		<input type="hidden" name="expected_reclaim" value={reclaim} />
-		<input type="hidden" name="named" value={beside.map(named).join()} />
+		<input type="hidden" name="earlier" value={beside.map(named).join()} />
 		{#if beside.length}
 			<label class="another"><input type="checkbox" name="another" value="yes" required autocomplete="off" /> I want another purchase besides {beside.length === 1 ? 'this order' : 'these orders'}</label>
 		{/if}

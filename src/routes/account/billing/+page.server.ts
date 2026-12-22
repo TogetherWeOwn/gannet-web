@@ -22,14 +22,16 @@ export const load = async (event) => {
 			const [retry = null, ...more] = sendable.map(({ attempt }) => attempt);
 			return { retry, others: more, ...(others.length && { unverified: others.map(({ attempt }) => attempt) }) };
 		};
+		// No build has shown the owner every order beside such a checkout, so its retry asks like a new purchase.
+		const unasked = ({ proven }: typeof saved.open[number]) => proven !== 'asked' && (proven || !paused);
 		const damaged = saved.unreadable && { unreadable: true };
 		// Only checkouts of the last revision can still be taken, so only those are offered again.
 		const { retry: last, others, ...rest } = offer(saved.open.filter(({ attempt }) => attempt.revision === saved.open[0].attempt.revision));
 		// Nothing is shown from a reading that failed or contradicts an open checkout. Every checkout stays open then.
-		// Without a reading, nothing can be shown beside a checkout that has no proof.
+		// Without a reading, there is nothing to ask with.
 		const unavailable = {
 			state: 'unavailable' as const, ...(last && { retry: last }), ...(others.length && { others }), ...rest,
-			...(last && !paused && saved.open.some((o) => !o.proven) && { unchecked: true }), ...damaged
+			...(last && saved.open.some(unasked) && { unchecked: true }), ...damaged
 		};
 		if (!account.core) return unavailable;
 		try {
@@ -41,8 +43,7 @@ export const load = async (event) => {
 			if (read.some(({ said }) => said === 'unclear')) return unavailable;
 			for (const o of read) if (o.said === 'open') await saved.merge(o); else saved.settle(o, o.said === 'recorded');
 			const open = read.filter(({ said }) => said === 'open');
-			// A checkout without a proof was never compared with the orders of the account, so its retry asks like a new purchase.
-			const beside = paused ? [] : await Promise.all(open.filter((o) => !o.proven).map(({ attempt }) => choices.beside(billing, attempt.action.purchase.kind)));
+			const beside = await Promise.all(open.filter(unasked).map(({ attempt }) => choices.beside(billing, attempt.action.purchase.kind)));
 			return {
 				state: 'owner' as const, billing, plans, key: crypto.randomUUID(), ...offer(open), settled: saved.news(), unpaid: await choices.beside(billing),
 				beside: [...new Map(beside.flat().map((order) => [order.key, order])).values()], ...damaged, ...(paused && { paused })
@@ -73,9 +74,9 @@ export const actions = {
 			action = command(form, account.id, user.id);
 			if ('key' in action) expected = revision(form);
 			// The orders that the page showed beside this checkout, and whether the owner wants another one. Core takes a checkout only at
-			// the revision of its quote, so an account that takes it has no order that the quote did not show. An earlier build left out
-			// orders that this one shows. Its field has another name, so its forms do not pass for a full list.
-			const list = form.get('named');
+			// the revision of its quote, so an account that takes it has no order that the quote did not show. Earlier builds left out
+			// orders that this one shows. Their fields have other names, so their forms do not pass for a full list.
+			const list = form.get('earlier');
 			shown = typeof list === 'string' ? list : null;
 			another = form.get('another') === 'yes';
 			settled = String(form.get('settled') ?? '');
@@ -102,10 +103,10 @@ export const actions = {
 			return hold('New purchases and plan changes are paused, so this page did not pass on your request.'
 				+ (same ? ' This build cannot verify that the checkout was sent before.' : ''), action.op === 'checkout' ? action.key : null);
 		}
-		if (action.op === 'checkout' && !same?.proven) {
+		if (action.op === 'checkout' && same?.proven !== 'asked') {
 			if (shown === null) return hold('This page did not compare this checkout with the orders of the account, so it did not pass on your request. Refresh billing and start again from there.', action.key);
 			if (shown && !another) return hold('This may repeat an order that the account already has, so this page did not pass on your request. Check that order. To buy another one, preview it again and say so.', shown.split(/[.,]/)[0]);
-			if (shown) await choices.add(shown.split(','));
+			if (shown) await choices.add(action.key, shown.split(','));
 		}
 		try {
 			const response = await call(account.core, user.id, action, expected);

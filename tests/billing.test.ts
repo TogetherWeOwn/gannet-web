@@ -36,7 +36,7 @@ function browser() {
 function page(reply: (request: Request) => Promise<Response>, fields: Record<string, string> = {}, role = 'owner', entry = grant, cookies = browser()) {
 	const env = { GANNET_ACCESS: JSON.stringify({ [digest]: entry }), GANNET_BILLING_KEY: testKey, GANNET_BILLING: { fetch: reply } };
 	// The quote showed no earlier order beside the checkout.
-	const body = new URLSearchParams({ account: account.id, by: user.id, ...(fields.op === 'checkout' && { named: '' }), ...fields });
+	const body = new URLSearchParams({ account: account.id, by: user.id, ...(fields.op === 'checkout' && { earlier: '' }), ...fields });
 	const request = new Request(url, { method: 'POST', body });
 	return { url, request, cookies, platform: { env }, locals: { access: { account, user, role, session: ticket + '.' + account.core } } } as never;
 }

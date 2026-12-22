@@ -41,6 +41,28 @@ for (const what of ['topup', 'seat'] as What[]) for (const end of ['moved', 'los
 	});
 }
 
+test('an order that waits for payment stays on the page after a tick for something else', async () => {
+	const { here, orders, tries } = start(page);
+	await tries('topup', 'the same');
+	await tries('seat', 'another');
+	assert.deepEqual(((await here.send(null)).page.unpaid as { key: string }[]).map(({ key }) => key), orders.map(({ key }) => key));
+});
+
+test('two tabs with a tick for the same order give one more, whichever answer writes its cookies last', async () => {
+	for (const late of [false, true]) {
+		const { here, core, orders, tries } = start(page), topup = ['topup', { amount: '200.00' }] as const;
+		await tries('topup', 'the same');
+		core.pay(orders[0].key);
+		const one = await here.quote(...topup), two = await here.quote(...topup), before = [...here.held];
+		assert.deepEqual([one.beside, two.beside], [[orders[0].key], [orders[0].key]]);
+		assert.equal((await here.send({ ...one.form, another: 'yes' })).status, 200);
+		core.pay(one.form.key);
+		if (late) { here.held.clear(); for (const [name, value] of before) here.held.set(name, value); }
+		assert.deepEqual([(await here.send({ ...two.form, another: 'yes' })).status, orders.length], [409, 2]);
+		assert.deepEqual((await here.quote(...topup)).beside, late ? [orders[0].key, one.form.key] : [one.form.key]);
+	}
+});
+
 test('a tick stops counting when the order that it was given for is refunded or fails', async () => {
 	for (const [what, end] of [['topup', 'refund'], ['seat', 'refund'], ['seat', 'decline']] as [What, 'refund' | 'decline'][]) {
 		const { core, orders, tries, judge } = start(page);

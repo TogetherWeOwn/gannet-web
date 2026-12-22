@@ -158,40 +158,46 @@ type Jar = Pick<Cookies, 'get' | 'set' | 'delete'> & Partial<Pick<Cookies, 'getA
 const encode = (text: string) => new TextEncoder().encode(text);
 const hex = (buffer: ArrayBuffer) => Array.from(new Uint8Array(buffer), (b) => b.toString(16).padStart(2, '0')).join('');
 
-// The orders that the owner chose to buy beside: a short hash for each, as the page named it. Only a checkout that the owner sent with
-// the box ticked adds one. An answer never does: its headers arrive before its page, and a browser loads pages that nobody opens.
-// Losing this cookie, or a late answer that writes an older list over it, only makes the page ask once more. An earlier build put
-// orders here that it had merely answered. It hashed another text, so those count for nothing.
+// What the owner ticked: a short hash of the checkout that had the box, and one of an order that the page named there. A tick speaks for that
+// checkout alone, so it counts only while the account has the order of that checkout, and only for orders of the same kind. The page then
+// names the newer order instead. An answer never adds a tick: its headers arrive before its page, and a browser loads pages that nobody opens.
+// Losing this cookie, or a late answer that writes an older list over it, only makes the page name more orders. Earlier builds kept orders
+// here without a checkout. They hashed another text, so those count for nothing.
 export async function chosen(cookies: Jar, account: string, by: string) {
-	const name = 'gannet_orders_' + encodeURIComponent(account), size = 10, most = 350;
+	const name = 'gannet_orders_' + encodeURIComponent(account), size = 10, most = 170;
 	const text = cookies.get(name) ?? '';
-	let known: string[] = /^([0-9a-f]{10})*$/.test(text) ? text.match(/.{10}/g) ?? [] : [];
-	const mark = async (order: string) => hex(await crypto.subtle.digest('SHA-256', encode('chosen\n' + by + '\n' + order))).slice(0, size);
+	let ticks: string[] = /^([0-9a-f]{20})*$/.test(text) ? text.match(/.{20}/g) ?? [] : [];
+	const mark = async (order: string) => hex(await crypto.subtle.digest('SHA-256', encode('beside\n' + by + '\n' + order))).slice(0, size);
 	return {
-		async add(orders: string[]) {
-			known = [...new Set([...known, ...await Promise.all(orders.slice(-most).map(mark))])].slice(-most);
-			cookies.set(name, known.join(''), { path: '/account/billing', httpOnly: true, sameSite: 'lax', maxAge: 400 * 86400 });
+		async add(checkout: string, orders: string[]) {
+			const own = await mark(checkout), marks = await Promise.all(orders.slice(-most).map(mark));
+			ticks = [...new Set([...ticks, ...marks.map((order) => own + order)])].slice(-most);
+			cookies.set(name, ticks.join(''), { path: '/account/billing', httpOnly: true, sameSite: 'lax', maxAge: 400 * 86400 });
 		},
 		// The orders that an owner should see before another purchase of this kind: each one that waits for payment, and each one of
-		// the same kind that the owner did not choose to buy beside. It may be the very purchase that the owner is trying to make.
+		// the same kind without a newer one that the owner ticked beside it. The last one of a kind has no newer one, so it is always
+		// here. It may be the very purchase that the owner is trying to make.
 		// Core still takes a late payment for a declined top-up, and for no other declined order.
 		// Without a kind, the orders that wait for payment. The scheduler makes renewals and reloads.
 		async beside({ invoices }: Billing, kind?: Purchase['kind']): Promise<Order[]> {
+			const orders = invoices.filter(({ kind, state }) => kind !== 'renew' && kind !== 'reload' && state !== 'refunded' && (state !== 'failed' || kind === 'topup'))
+				.map(({ key, kind, state, due }): Order => ({ key, kind, state, due }));
+			const kindOf = new Map(await Promise.all(orders.map(async ({ key, kind }) => [await mark(key), kind] as const)));
+			const passed = new Set(ticks.map((tick) => kindOf.get(tick.slice(0, size)) + tick.slice(size)));
 			const waiting: Order[] = [], made: Order[] = [];
-			for (const { key, kind: was, state, due } of invoices) {
-				if (was === 'renew' || was === 'reload' || state === 'refunded' || (state === 'failed' && was !== 'topup')) continue;
-				const order = { key, kind: was, state, due }, fresh = !known.includes(await mark(named(order)));
-				if (state === 'pending' ? fresh || kind : fresh && was === kind) (state === 'pending' ? waiting : made).push(order);
+			for (const order of orders) {
+				const fresh = !passed.has(order.kind + await mark(named(order)));
+				if (order.state === 'pending' ? fresh || kind : fresh && order.kind === kind) (order.state === 'pending' ? waiting : made).push(order);
 			}
 			return [...waiting, ...made];
 		}
 	};
 }
 
-// A checkout with no clear answer, as this request found it in the owner's browser. `proven` means that the selling build sent
-// it, `sent` has the stops that were sent at its revision and not refused, `at` is when the checkout was last sent, and `names`
-// are the cookies that hold it.
-export type Saved = { attempt: Attempt; proven: boolean; sent: Stop['op'][]; at: string; names: string[] };
+// A checkout with no clear answer, as this request found it in the owner's browser. `proven` says that a selling build sent it, and `asked`
+// that this build first named every order beside it. Earlier builds left some out. `sent` has the stops that were sent at its revision and not
+// refused, `at` is when the checkout was last sent, and `names` are the cookies that hold it.
+export type Saved = { attempt: Attempt; proven: false | 'sent' | 'asked'; sent: Stop['op'][]; at: string; names: string[] };
 
 // Checkouts with no clear answer, kept in the owner's browser. Each can only be sent again with the same reference, amounts
 // and revision, so Core records it at most once. Tabs overlap, and their answers can arrive in any order. So an answer never
@@ -239,11 +245,11 @@ export async function uncertain(cookies: Jar, account: string, by: string, secre
 			if (cookies.getAll || value) unreadable ||= !fields.get('by') || fields.get('by') === by;
 			continue;
 		}
-		const [at] = name.slice(plain.length + 1).split('-', 1), proven = await proves(value);
+		const [at] = name.slice(plain.length + 1).split('-', 1), proven = await proves(value) && (fields.get('asked') === 'yes' ? 'asked' : 'sent');
 		const same = open.find(({ attempt: { action, revision } }) => repeats(found.attempt, action, revision));
 		if (!same) open.push({ ...found, proven, at, names: [name] });
 		else Object.assign(same, {
-			proven: same.proven || proven, sent: [...new Set([...same.sent, ...found.sent])], at: same.at > at ? same.at : at, names: [...same.names, name]
+			proven: proven === 'asked' ? proven : same.proven || proven, sent: [...new Set([...same.sent, ...found.sent])], at: same.at > at ? same.at : at, names: [...same.names, name]
 		});
 	}
 	open.sort((a, b) => b.attempt.revision - a.attempt.revision || b.at.localeCompare(a.at));
@@ -253,7 +259,7 @@ export async function uncertain(cookies: Jar, account: string, by: string, secre
 	}
 	async function save({ attempt: { action: { purchase, ...action }, revision }, proven, sent, at, names }: Saved) {
 		const fields = Object.entries({ account, by, revision, ...purchase, ...action }).map(([field, value]) => [field, String(value)]);
-		const text = new URLSearchParams([...fields, ...sent.map((op) => ['stop', op])]).toString();
+		const text = new URLSearchParams([...fields, ...(proven === 'asked' ? [['asked', 'yes']] : []), ...sent.map((op) => ['stop', op])]).toString();
 		const proof = proven && key && btoa(String.fromCharCode(...new Uint8Array(await crypto.subtle.sign('HMAC', key, signed(text)))));
 		forget({ names });
 		cookies.set(cookies.getAll ? `${plain}+${at}-${crypto.randomUUID()}` : plain,
@@ -264,7 +270,7 @@ export async function uncertain(cookies: Jar, account: string, by: string, secre
 		// Only a checkout that was just sent. The paused build sends none that has no proof yet.
 		async keep(attempt: Attempt) {
 			const same = open.find((o) => repeats(o.attempt, attempt.action, attempt.revision));
-			await save({ sent: [], names: [], ...same, proven: true, attempt, at: String(now) });
+			await save({ sent: [], names: [], ...same, proven: 'asked', attempt, at: String(now) });
 		},
 		async stop(op: Stop['op'], revision: number) {
 			for (const o of open) if (o.attempt.revision === revision && !o.sent.includes(op)) await save({ ...o, sent: [...o.sent, op] });

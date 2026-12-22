@@ -1,6 +1,7 @@
 import './support/paused-build.ts';
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
+import { createHmac } from 'node:crypto';
 import { browser, core, due, id, secret, type Fields } from './support/billing-browser.ts';
 
 const zero = '0.000000000000';
@@ -10,8 +11,8 @@ const paused = await import('../src/routes/account/billing/+page.server.ts');
 const selling = await import('./support/selling-build.ts');
 
 const buy = (n: number): Fields => ({ op: 'checkout', key: id(n), revision: '2', kind: 'topup', amount: due,
-	expected_due: due, expected_offset: zero, expected_grant: '204.000000000000', expected_reclaim: zero, named: '' });
-const shown = ({ key, revision, kind, amount, op, named: _, ...expected }: Fields) => ({ action: { op, key, purchase: { kind, amount }, ...expected }, revision: Number(revision) });
+	expected_due: due, expected_offset: zero, expected_grant: '204.000000000000', expected_reclaim: zero, earlier: '' });
+const shown = ({ key, revision, kind, amount, op, earlier: _, ...expected }: Fields) => ({ action: { op, key, purchase: { kind, amount }, ...expected }, revision: Number(revision) });
 const refusedHere: Record<string, Fields> = {
 	'a quote': { op: 'quote', kind: 'topup', amount: '200.00' },
 	'a checkout': buy(7),
@@ -114,6 +115,25 @@ test('a paused build keeps a checkout that it cannot verify, and the selling bui
 	assert.equal(state.orders.length, 1);
 });
 
+test('a paused build sends a checkout of the build before this one, and first names an order that its quote could have left out', async () => {
+	for (const had of [false, true]) {
+		const { state, held, sells, send } = owner(), a = { ...buy(1), revision: had ? '4' : '2' };
+		if (had) {
+			const { form } = await sells.quote('topup', { amount: '200.00' });
+			await sells.send(form);
+			sells.core.pay(form.key);
+		}
+		const text = written(a, { earlier: '' });
+		held.set('gannet_checkout_team-one+1-x', text + '&proof=' + createHmac('sha256', secret).update('gannet-web-checkout-v1\n' + text).digest('base64url'));
+		const { page } = await send(null), beside = (page.beside as { key: string }[]).map(({ key }) => key);
+		assert.deepEqual([page.retry, beside], [shown(a), had ? [state.orders[0].key] : []]);
+		assert.equal((await send(null, { reads: false })).page.unchecked, true);
+		const form = { ...a, earlier: beside.join() };
+		if (had) assert.deepEqual([(await send(form)).status, state.orders.length], [409, 1]);
+		assert.deepEqual([(await send({ ...form, ...(had && { another: 'yes' }) })).status, state.orders.length], [200, had ? 2 : 1]);
+	}
+});
+
 test('a paused build settles a recorded checkout by reading, with and without a proof', async () => {
 	for (const proof of [true, false]) {
 		const { held, send, sells } = owner(), a = buy(1);
@@ -138,5 +158,5 @@ test('an earlier build reads what this one saved', async () => {
 	await sells.send(a, { fate: 'lost before Core' });
 	const [[name, value]] = held, fields = new URLSearchParams(value);
 	assert.match(name, /^gannet_checkout_team-one\+\d+-/);
-	for (const [field, was] of Object.entries({ account: 'team-one', by: 'owner-one', ...a })) if (field !== 'named') assert.deepEqual(fields.getAll(field), [was]);
+	for (const [field, was] of Object.entries({ account: 'team-one', by: 'owner-one', ...a })) if (field !== 'earlier') assert.deepEqual(fields.getAll(field), [was]);
 });

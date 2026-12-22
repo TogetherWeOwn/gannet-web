@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict';
-import { createHash } from 'node:crypto';
+import { createHash, createHmac } from 'node:crypto';
 import { test } from 'node:test';
 import * as page from '../src/routes/account/billing/+page.server.ts';
-import { browser, core, due, id, type Fields } from './support/billing-browser.ts';
+import { browser, core, due, id, list, secret, type Fields } from './support/billing-browser.ts';
 
 const topup = ['topup', { amount: '200.00' }] as const;
 const purchases = { topup, 'a removed seat': ['remove_seats', { seats: '1' }], 'an added seat': ['add_seats', { seats: '1' }] } as const;
@@ -128,12 +128,14 @@ test('what became of a checkout is shown to its own owner, and not to another on
 	assert.deepEqual((await one.send(null)).page.settled, { key: form.key, recorded: true });
 });
 
-test('what an earlier build noted about an order counts for nothing, because it noted answers', async () => {
-	const here = browser(page), { form } = await here.quote(...topup);
-	await losses['its cookies are cleared'](here, form);
-	here.core.pay(form.key);
-	here.held.set('gannet_orders_team-one', createHash('sha256').update('owner-one\n' + form.key).digest('hex').slice(0, 10));
-	assert.deepEqual((await here.quote(...topup)).beside, [form.key]);
+test('what an earlier build noted about an order counts for nothing, because it noted answers or ticks for anything', async () => {
+	for (const prefix of ['', 'chosen\n']) for (const orders of [1, 2]) {
+		const here = browser(page), { form } = await here.quote(...topup);
+		await losses['its cookies are cleared'](here, form);
+		here.core.pay(form.key);
+		here.held.set('gannet_orders_team-one', createHash('sha256').update(prefix + 'owner-one\n' + form.key).digest('hex').slice(0, 10).repeat(orders));
+		assert.deepEqual((await here.quote(...topup)).beside, [form.key]);
+	}
 });
 
 test('two tabs that hold a quote buy once, and the second one learns of the first order', async () => {
@@ -144,14 +146,21 @@ test('two tabs that hold a quote buy once, and the second one learns of the firs
 	assert.deepEqual((await here.quote(...topup)).beside, [a.key]);
 });
 
-test('a checkout that an earlier build left is compared with the orders of the account before it is sent again', async () => {
+// The build before this one signed its open checkouts, and could have left the first order out of their quotes. The builds before the proof did not sign them.
+const left: Record<string, (value: string) => string> = {
+	'with a proof': (value) => {
+		const text = value.replace(/&asked=yes|&proof=.*/g, '');
+		return text + '&proof=' + createHmac('sha256', secret).update('gannet-web-checkout-v1\n' + text).digest('base64url');
+	},
+	'without a proof': (value) => value.replace(/&asked=yes|&proof=.*/g, '')
+};
+for (const [how, older] of Object.entries(left)) test(`a checkout that an earlier build left ${how} is compared with the orders of the account before it is sent again`, async () => {
 	const here = browser(page), { state } = here.core, { form: first } = await here.quote(...topup);
 	await here.send(first);
 	here.core.pay(first.key);
 	const { form } = await here.quote(...topup);
 	await here.send({ ...form, another: 'yes' }, { fate: 'lost before Core' });
-	// An earlier build made no proof, and did not keep what the owner chose.
-	for (const [name, value] of here.held) if (name.startsWith('gannet_orders_')) here.held.delete(name); else here.held.set(name, value.replace(/&proof=.*/, ''));
+	for (const [name, value] of here.held) if (name.startsWith('gannet_orders_')) here.held.delete(name); else here.held.set(name, older(value));
 	const { page: { retry, beside } } = await here.send(null);
 	assert.deepEqual([(retry as { action: { key: string } }).action.key, keys(beside)], [form.key, [first.key]]);
 	// Without a reading there is nothing to compare it with.
@@ -187,8 +196,8 @@ test('a confirmation from a page of an earlier build is not sent, whatever order
 	const here = browser(page), { form: first } = await here.quote(...topup);
 	await here.send(first);
 	here.core.pay(first.key);
-	const { form } = await here.quote(...topup), older = Object.fromEntries(Object.entries(form).filter(([name]) => name !== 'beside' && name !== 'named'));
-	for (const said of [{}, { beside: '' }, { beside: first.key, another: 'yes' }]) {
+	const { form } = await here.quote(...topup), older = Object.fromEntries(Object.entries(form).filter(([name]) => name !== list));
+	for (const said of [{}, { beside: '' }, { beside: first.key, another: 'yes' }, { named: '' }, { named: first.key, another: 'yes' }]) {
 		const { status, sent, data } = await here.send({ ...older, ...said } as Fields);
 		assert.deepEqual([status, sent, data.reference], [409, [], form.key]);
 	}
