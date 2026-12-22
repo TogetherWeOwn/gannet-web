@@ -17,10 +17,13 @@ const zero = '0.000000000000';
 function computers(rows: Receipts, fee: string, storage = false) {
 	const { account, request: id } = rows[0];
 	const row = { id, fee, receipts: rows };
+	const job = { size: 'default', state: 'removed', start: 0, stop: 1, expires: 1 };
+	// The snapshot was made from the job before it.
+	const source = { ...job, id: start[0].request, fee: '0.150000000000', receipts: paid.start };
 	return computerView(JSON.stringify({
 		...fixtureView(), account,
-		runs: storage ? [] : [{ ...row, size: 'default', state: 'kept', start: 0, stop: 1, expires: 1 }],
-		storage: storage ? [{ ...row, snapshot: 'extra' }] : []
+		runs: [storage ? source : { ...row, ...job }],
+		storage: storage ? [{ ...row, snapshot: id }] : []
 	}), account);
 }
 
@@ -95,6 +98,7 @@ for (const kind of ['start', 'snapshot_day'] as const) {
 		});
 		assert.deepEqual(await read(rows), rows);
 		const view = await computers(rows, fee, storage);
+		assert(!view.limited);
 		assert.equal((storage ? view.storage : view.runs)[0].status, 'corrected');
 		await assert.rejects(computers(rows, zero, storage));
 		rows[1].computer_fee[kind] = '0.200000000000';
@@ -121,6 +125,7 @@ test('no fee on included runtime or a pending hold, even when a start fee is res
 	const data = fixtureView('waiting', true);
 	data.runs[0].fee = '0.080000000000';
 	const view = await computerView(JSON.stringify(data), data.account);
+	assert(!view.limited);
 	assert.deepEqual(view.runs.map(r => r.status), ['pending', 'settled', 'settled']);
 	for (const run of data.runs) {
 		const rows = parseReceipts(JSON.stringify(run.receipts));

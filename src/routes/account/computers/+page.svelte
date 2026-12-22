@@ -1,11 +1,16 @@
 <script lang="ts">
 	import Money from '#lib/Money.svelte';
+	import { sameAmount } from '#lib/computer-fee.ts';
 	import { MACHINE_SIZE, STATUS } from '#lib/format.ts';
 	import { usd, type Amount } from '#lib/contract.ts';
 	import type { PageProps } from './$types';
 
 	let { data, form }: PageProps = $props();
-	const view = $derived(data.view);
+	const view = $derived(data.view?.limited ? null : data.view);
+	const limited = $derived(data.view?.limited ? data.view : null);
+	// Core sent only a page of the jobs that can still be stopped.
+	const page = $derived(limited?.limited === 'jobs' ? limited : null);
+	const jobs = $derived(page?.runs ?? limited?.runs.map(run => ({ ...run, state: 'running' as const })) ?? []);
 	const available = $derived(view && !view.blocked && view.active < view.limit);
 	const next = $derived(available ? view?.next_fee : null);
 	const date = (seconds: number) => new Date(seconds * 1000).toISOString().replace('T', ' ').replace('.000Z', ' UTC');
@@ -17,7 +22,33 @@
 
 <h1>Managed computers</h1>
 {#if form?.message}<p role="alert" class="panel alert">{form.message}</p>{/if}
-{#if !view}
+{#if limited}
+	<p>Last checked {date(limited.as_of)}. <a href="/account/computers" data-sveltekit-reload>Refresh status</a></p>
+	<p class="panel alert" role="status">
+		{#if page}
+			This account's history is too long to show here, so balances, fees, snapshots and finished jobs are hidden.
+			You can still stop a job that Core reports as running.
+		{:else}
+			Some records in this account's history could not be verified, so balances, fees,
+			snapshots and other jobs are hidden. You can still stop a job that Core reports as running.
+		{/if}
+	</p>
+	<h2>{page ? 'Open jobs' : 'Running jobs'}</h2>
+	{#each jobs as run}
+		<section class="panel" aria-label={'Job ' + run.id}>
+			<h3>{MACHINE_SIZE[run.size]} · {job[run.state]}</h3>
+			<p>Request <code>{run.id}</code></p>
+			{#if run.start !== null}<p>Allocated {date(run.start)}.</p>{/if}
+			{#if run.state === 'running'}
+				<p>Stop requested at expiry, {date(run.expires)}.</p>
+				{@render action('stop', 'Stop', run.id)}
+			{/if}
+		</section>
+	{:else}
+		<p>Core reports no {page ? 'more open' : 'running'} jobs.</p>
+	{/each}
+	{#if page?.next}<a href={'/account/computers?after=' + page.next} data-sveltekit-reload>More jobs</a>{/if}
+{:else if !view}
 	<p class="panel" role="status">
 		{#if data.state === 'unavailable'}
 			No isolated computer service is connected for this account.
@@ -107,7 +138,7 @@
 						<input required name="name" maxlength="64" pattern="[a-zA-Z0-9_\-]+" placeholder="build_1" />
 					</label>
 					<span>Letters, digits, hyphens and underscores only. Paid storage continues while stopped. You can export metadata or delete the snapshot below.</span>
-					<button>{view.snapshot_fee === zero ? 'Save included snapshot' : 'Save one day for ' + usd(view.snapshot_fee) + ' from wallet'}</button>
+					<button>{sameAmount(view.snapshot_fee, zero) ? 'Save included snapshot' : 'Save one day for ' + usd(view.snapshot_fee) + ' from wallet'}</button>
 				</form>
 			{/if}
 		</section>

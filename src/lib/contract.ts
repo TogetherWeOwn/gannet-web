@@ -22,9 +22,9 @@ export function seatsFrom(text: string | null): number | null {
 	return Number.isSafeInteger(seats) ? seats : null;
 }
 
-// Formatting only: the digits Rust sent, thousands grouped, trailing zeros trimmed down to cents.
+// Formatting only: the digits Rust sent, thousands grouped, padding zeros trimmed down to cents.
 export function usd(amount: Amount): string {
-	const [whole, fraction] = amount.split('.');
+	const [whole, fraction] = amount.replace(/^0+(?=\d)/, '').split('.');
 	return `$${whole.replace(/\B(?=(\d{3})+(?!\d))/g, ',')}.${fraction.replace(/0+$/, '').padEnd(2, '0')}`;
 }
 

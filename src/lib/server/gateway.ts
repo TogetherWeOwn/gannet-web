@@ -1,6 +1,7 @@
 import { error } from '@sveltejs/kit';
 import { verifyComputerFees } from '../computer-fee.ts';
 import { createClient, type Amount, type Balance, type Receipts } from '../contract.ts';
+import { amount, count, object, rows } from './computer-view.ts';
 import { gatewayOrigin } from './forward.ts';
 import type { Access, Account, Role } from './session.ts';
 import type { Manifest } from './core.ts';
@@ -49,14 +50,38 @@ function signer(gateway: Fetcher, key: CryptoKey, by: string, grant: Grant): Sig
 	};
 }
 
-function validate(d: Dashboard, account: string, user: string) {
-	if (d.account !== account || d.user !== user || !['owner', 'member'].includes(d.role)
-		|| !['personal', 'team'].includes(d.kind) || typeof d.name !== 'string'
-		|| !d.keys.every((id) => keyId.test(id)) || !Array.isArray(d.requests)
-		|| ![d.balance.monthly, d.balance.wallet, d.balance.held, d.balance.spendable, ...('disputed' in d.balance ? [d.balance.disputed] : [])].every(
-			(s) => typeof s === 'string' && /^\d{1,7}\.\d{12}$/.test(s) && s.padStart(20, '0') <= '9223372.036854775807'
-		)) unavailable();
-	return d;
+// JSON.parse keeps the last of two members, rounds numbers and repairs a damaged name.
+// Only whitespace between tokens may differ from what Rust writes.
+async function exactJson(response: Response): Promise<unknown> {
+	const text = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(await response.arrayBuffer());
+	const value: unknown = JSON.parse(text);
+	if (JSON.stringify(value) !== text.replace(/("(?:[^"\\]|\\.)*")|\s+/g, '$1')) throw Error('Inexact reply');
+	return value;
+}
+
+const distinct = (ids: unknown[]): ids is string[] =>
+	ids.every((id) => typeof id === 'string') && new Set(ids).size === ids.length;
+
+async function readDashboard(response: Response, account: string, user: string): Promise<Dashboard> {
+	try {
+		const d = object(await exactJson(response)) as Dashboard;
+		const balance = object(d.balance);
+		for (const part of ['monthly', 'wallet', 'held', 'spendable']) amount(balance[part]);
+		if ('disputed' in balance) amount(balance.disputed);
+		const requests = rows(d.requests);
+		const complete = requests.every((r) => {
+			const events = rows(r.events);
+			events.forEach((e) => count(e.sequence));
+			return events.length > 0 && distinct(events.map((e) => e.event));
+		});
+		if (d.account === account && d.user === user && ['owner', 'member'].includes(d.role)
+			&& ['personal', 'team'].includes(d.kind) && typeof d.name === 'string'
+			&& Array.isArray(d.keys) && distinct(d.keys) && d.keys.every((id) => keyId.test(id))
+			&& complete && distinct(requests.map((r) => r.request))) return d;
+	} catch {
+		// A damaged reply gets the same answer as a wrong one.
+	}
+	return unavailable();
 }
 
 // Private rehearsal only. GANNET_ACCESS maps SHA-256 digests of random tickets to expiring
@@ -77,7 +102,7 @@ export async function resolveTicket(env: Bindings, session: string, choice?: str
 		const response = await send('dashboard');
 		if (response.status === 401 || response.status === 404) continue;
 		if (!response.ok) return unavailable();
-		const dashboard = validate(await response.json<Dashboard>(), grant.id, entry.user);
+		const dashboard = await readDashboard(response, grant.id, entry.user);
 		const { kind, name, role } = dashboard;
 		accounts.push({ account: { id: grant.id, kind, name, core: grant.id }, role });
 		if (grant.id === id) current = { dashboard, send };
@@ -97,14 +122,20 @@ export async function changeKey(locals: App.Locals, form: FormData, action: Acti
 	if (action !== 'issue' && !member.dashboard.keys.includes(key)) return null;
 	const result = await member.send(`keys/${action}`, action === 'issue' ? {} : { key });
 	if (!result.ok) return null;
-	const { account, user } = member.dashboard;
+	const { account, user, keys: before } = member.dashboard;
 	const refresh = await member.send('dashboard');
 	if (!refresh.ok) return unavailable();
-	member.dashboard = validate(await refresh.json<Dashboard>(), account, user);
+	member.dashboard = await readDashboard(refresh, account, user);
+	// Null means unconfirmed. The page then lists the keys Rust still holds.
+	const { keys } = member.dashboard;
+	if (action !== 'issue' && keys.includes(key)) return null;
 	if (action === 'revoke') return {};
-	const { id, token, scope } = await result.json<{ id: string; token: string; scope: string }>();
-	if (scope !== 'models' || !member.dashboard.keys.includes(id) || !keyId.test(id) || token.split('.').length !== 4
-		|| !token.startsWith(`gnt.${account}.${id}.`) || !/^[a-f0-9]{64}$/.test(token.split('.')[3])) return unavailable();
+	const { id, token, scope } = await exactJson(result).then(object).catch((): Record<string, unknown> => ({}));
+	if (scope !== 'models' || typeof id !== 'string' || typeof token !== 'string') return null;
+	// Rust never reuses an ID, so a key that was already listed is not the new one.
+	if (before.includes(id) || !keys.includes(id)) return null;
+	const prefix = `gnt.${account}.${id}.`;
+	if (!token.startsWith(prefix) || !/^[a-f0-9]{64}$/.test(token.slice(prefix.length))) return null;
 	return { issued: { id, token } };
 }
 
@@ -114,7 +145,7 @@ export async function history(member: Membership, request: string): Promise<Rece
 	if (!expected && requests.length === 20) {
 		const reply = await member.send('dashboard', { request });
 		if (!reply.ok) return unavailable();
-		expected = validate(await reply.json<Dashboard>(), account, user).requests.find((r) => r.request === request);
+		expected = (await readDashboard(reply, account, user)).requests.find((r) => r.request === request);
 	}
 	if (!expected) return null;
 	const client = createClient({ baseUrl: gatewayOrigin, fetch: () => member.send('receipts', { request }) });
