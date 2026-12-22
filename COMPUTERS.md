@@ -4,7 +4,7 @@
 
 The service needs a private Cloudflare service binding named `GATEWAY` (shared with M6) to a synthetic Core Worker and a server-only `GANNET_COMPUTER_KEYS` secret. Its JSON array contains one record per authorized synthetic user and account. Each record maps `account` (Web account ID), `user` (Web user ID), `core` (Core account ID) and `key` (the corresponding user's scoped M4 machine key). Core checks the expected user before a write. Web checks both account and user on the reply. Never share a key between users. Provision no bindings or keys from this change. Core accepts only synthetic computer operations. No browser credential or supplier connection is needed.
 
-Both GET and POST use `/v1/computers`. POST carries a request ID and a typed action. A start or retention request limits the fee to the quote shown. The server checks the compact `gannet.computers.v1` reply against the requested Core account, runs the pinned rc.4 client over every embedded receipt history and returns only the account view the browser needs. Owners see monthly and wallet subtotals. A failed read hides the balance and controls. The default build has no identity service or binding. M6 owns shared identity integration.
+Both GET and POST use `/v1/computers`. POST carries a request ID and a typed action. A start or retention request limits the fee to the quote shown. Every request names 4 MiB as the largest view that Web reads. [Histories too long for one reply](#histories-too-long-for-one-reply) says what happens above that. The server checks the compact `gannet.computers.v1` reply against the requested Core account, runs the pinned rc.4 client over every embedded receipt history and returns only the account view the browser needs. Owners see monthly and wallet subtotals. A failed read hides the balance and controls. The default build has no identity service or binding. M6 owns shared identity integration.
 
 ## What a confirmation means
 
@@ -63,10 +63,24 @@ The reply leaves some facts out, so Web can't prove
 
 Web doesn't add up job receipts to check the account balance. A replay of a snapshot command after that snapshot is gone stays unconfirmed, because receipts carry no name. So does a start from an included snapshot that is gone. Members see only their own jobs, so Web can't check them against other members' records. An owner who becomes a member no longer sees what others made, so a replay of a command on someone else's job or snapshot stays unconfirmed, except for a renewal or a deletion.
 
+## Histories too long for one reply
+
+A view repeats the whole history and grows without limit. Core needs about 60 MB of memory to build one of 4 MiB. Web can check four of those at once in a 64 MB heap. An owner reaches 4 MiB at about 3,400 paid storage days. If a view is larger, Core sends `gannet.computers.jobs.v1` instead. It holds up to 100 jobs that are running or await a confirmed stop, and `next` if there are more.
+
+Web applies the checks above to these jobs, except those that need a record Core left out. An owner's view counts as incomplete here too. The page lists the jobs with their state and time limit, a Stop button for each running one and a link to more jobs. It shows no balance, fee, receipt or snapshot, because Web can't check them against the rest of the history.
+
+A page counts only if its jobs are open, in ID order and after the job that Web asked for. It can offer more jobs only after its last one, and only if Core counts more open jobs than it lists. In both contracts `blocked` must be a boolean. If any of this is wrong, Web hides the whole reply.
+
+A Stop is confirmed under the same rule as in a whole view. Core's reply to every Stop holds the one job that it ended, with every receipt. A reply with another job, no job or a next page confirms nothing. Web can't see in this reply whether the request ID also belongs to another record. Core refuses such an ID. No other command can be confirmed, so it ends with the request ID and no retry.
+
+Web counts the bytes as they arrive. It cancels a reply above 4 MiB before it parses any of it, and hides everything. That happens with a Core that doesn't know `max_bytes` yet, and it hides Stop as well. So deploy Core first, and roll Web back first.
+
 ## Verification and rollback
 
 Hosted Web CI runs `npm run check` and `npm test`. The latter runs `tests/computers.test.ts` with the contract tests and `tests/e2e/computers.e2e.ts` on desktop and mobile. The test build with no binding uses fixed replies for the fictional first team only. A removed job cost $8 for 80 hours and a kept job cost $0.20 for two hours after $12 of AI. The wallet shows $0.80. Starting one default hour reserves $0.10. A missing stop confirmation keeps $0.70 spendable, $0.10 held and starts paused after reload. Removing the member ends access.
 
 A separate fixture refuses a kept-machine resume and releases $0.10. The next removal returns an unknown job state. Both the action and a fresh read must hide balances, receipts and controls. Browser fixtures use a fresh fictional world per test and disappear with the test process. They prove presentation only. The ordinary build excludes the fixture.
+
+`tests/bounded-computers.test.ts` covers histories too long for one reply.
 
 Rolling Web back removes the controls. Keep the Core writer, alarms, pending holds and receipts in place until all stops and retention have been reconciled. Web stores no financial or supplier state.

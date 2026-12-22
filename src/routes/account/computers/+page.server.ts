@@ -3,9 +3,9 @@ import { fail, redirect } from '@sveltejs/kit';
 import { access } from '#lib/server/session.ts';
 import { command, computers, intent } from '#lib/server/computers.ts';
 
-export const load = async ({ locals }) => {
+export const load = async ({ locals, url }) => {
 	const current = access(locals);
-	const result = await computers({ env }, current);
+	const result = await computers({ env }, current, undefined, url.searchParams.get('after'));
 	if (result.state !== 'ready') return { state: result.state, view: null, request: '', intent: '', fixture: false };
 	const request = crypto.randomUUID();
 	return { ...result, request, intent: await intent(current, request) };

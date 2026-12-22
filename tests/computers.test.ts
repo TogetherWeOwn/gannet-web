@@ -36,7 +36,7 @@ test('signed-in account, user and scoped key must all match before dispatch', as
 	const result = await call([binding]);
 	assert.equal(result.state, 'ready');
 	assert.equal(sent.length, 1);
-	assert.equal(sent[0].url, 'https://gateway.internal/v1/computers');
+	assert.equal(sent[0].url, 'https://gateway.internal/v1/computers?max_bytes=4194304');
 	assert.equal(sent[0].headers.get('authorization'), 'Bearer ' + key);
 	assert.deepEqual(await sent[0].json(), { expected_user: users.ana, request: 'one', action: { op: 'create', size: 'default', max_fee: '0.000000000000', seconds: 3600 } });
 	assert.doesNotMatch(JSON.stringify(result), /gnt\.|redact|supplier_secret/);
@@ -864,7 +864,7 @@ async function browse(view: object, input: Command) {
 	} };
 	const { load, actions } = await import('../src/routes/account/computers/+page.server.ts');
 	const locals = { access: { ...owner, role: 'member' } } as any;
-	const read: any = await load({ locals } as any);
+	const read: any = await load({ locals, url: new URL('https://web.example/account/computers') } as any);
 	const body = new URLSearchParams({ request: input.request, intent: await intent(locals.access, input.request), ...input.action as any });
 	const answer: any = await actions.default({ request: new Request('https://web.example/account/computers', { method: 'POST', body }), locals } as any).catch(e => e);
 	return { balance: !!read.view?.balance, status: answer.status, request: !!answer.data?.message?.includes('No confirmation for request ' + input.request), sends };
