@@ -1,4 +1,4 @@
-import { chatCommand, receiptCommand } from '../src/lib/command.ts';
+import { chatCommand, receiptCommand, SAMPLE_QUESTION } from '../src/lib/command.ts';
 import { chromium, type Browser, type Page, type Locator } from 'playwright';
 import { execFile } from 'node:child_process';
 import { mkdirSync, appendFileSync, readFileSync } from 'node:fs';
@@ -9,6 +9,7 @@ import { headline, type Receipt } from '../src/lib/contract.ts';
 import { chat, runtime } from './private-runtime.ts';
 import { receiptJourney } from './receipt-journey.ts';
 import { interruptions } from './journey-cases.ts';
+import { questions } from './question-journey.ts';
 
 const { previous } = await import(resolve('.svelte-kit/previous.mjs'));
 function charged(rows: readonly Receipt[]) {
@@ -21,8 +22,10 @@ mkdirSync(out, { mode: 0o700 });
 const rt = await runtime();
 const { base, tickets, system, provider, stored } = rt;
 const model = 'deepseek-v4.1-flash-1214';
+// The count-only body of earlier clients. The dashboard's own command sends a question instead.
 const body = (request: string) => ({ request, model, input_tokens: 4000, max_output_tokens: 2000 });
 const usage = { input: 4000, output: 1000, cached: 0 };
+const answered = { input: 40, output: 1000, cached: 0 };
 const equal = isDeepStrictEqual;
 const secrets = Object.values(tickets);
 let count = 0;
@@ -147,9 +150,9 @@ async function firstVisit(page: Page, mobile = false) {
 	check('models key cannot start a machine', scope.status, 403);
 	const request = await get(page, 'request-id').innerText();
 	const command = await get(page, 'command').innerText();
-	provider.scenarios.set(request, { '*': { usage, chunks: 3, pause_ms: 100 } });
+	provider.scenarios.set(request, { '*': { usage: answered, chunks: 3, pause_ms: 100 } });
 	await screenshot(page, mobile ? 'mobile-command' : 'desktop');
-	check('documented command', command, chatCommand(base, request));
+	check('documented command', command, chatCommand(base, request, SAMPLE_QUESTION));
 	const lines = (await run(command, replacement)).trim().split('\n').map((l) => JSON.parse(l));
 	check('terminal request', [lines[0].type, lines[0].request ?? lines[0].status?.request], ['accepted', request]);
 	check('stream chunks', lines.filter((l) => l.type === 'chunk').map((l) => l.seq), [1, 2, 3]);
@@ -160,18 +163,18 @@ async function firstVisit(page: Page, mobile = false) {
 	await screenshot(page, mobile ? 'mobile-receipt' : 'keyboard');
 	const rows = await inspect(page, account, replacement, request, ['held', 'settled']);
 	check('terminal receipt', equal(lines.at(-1).receipt, rows.at(-1)), true);
-	check('exact small balance', [charged(rows), rows.at(-1)!.balance.spendable], ['0.000760000000', mobile ? '0.001140000001' : '0.000380000001']);
+	check('exact small balance', [charged(rows), rows.at(-1)!.balance.spendable], ['0.000383800000', mobile ? '0.001516200001' : '0.000756200001']);
 	if (mobile) {
 		// Exercise the literal README examples too. Verify their text before execution.
 		const [post, read] = [...readFileSync('README.md', 'utf8').matchAll(/```bash\n([\s\S]*?)\n```/g)]
 			.map((m) => m[1].replace(/"\$GANNET_ORIGIN([^"]+)"/, "'" + base + "$1'"));
-		check('README commands', [post, read], [chatCommand(base, 'first-visit'), receiptCommand(base, 'first-visit') + '\nunset GANNET_KEY']);
-		provider.scenarios.set('first-visit', { '*': { usage, chunks: 3 } });
+		check('README commands', [post, read], [chatCommand(base, 'first-visit', SAMPLE_QUESTION), receiptCommand(base, 'first-visit') + '\nunset GANNET_KEY']);
+		provider.scenarios.set('first-visit', { '*': { usage: answered, chunks: 3 } });
 		const stream = (await run(post, replacement)).trim().split('\n').map((l) => JSON.parse(l));
 		const history = await inspect(page, account, replacement, 'first-visit', ['held', 'settled']);
 		check('README stream and GET', [equal(stream.at(-1).receipt, history.at(-1)),
 			equal(JSON.parse(await run(read, replacement)), history), history.at(-1)!.balance.spendable],
-			[true, true, '0.000380000001']);
+			[true, true, '0.001132400001']);
 		return replacement;
 	}
 	await page.setViewportSize({ width: 375, height: 812 });
@@ -192,8 +195,8 @@ async function firstVisit(page: Page, mobile = false) {
 async function interruptedCommand(page: Page, token: string) {
 	const request = await get(page, 'request-id').innerText();
 	const command = await get(page, 'command').innerText();
-	check('interrupted command', command, chatCommand(base, request));
-	provider.scenarios.set(request, { '*': { usage, no_usage: true, chunks: 2, pause_ms: 100 } });
+	check('interrupted command', command, chatCommand(base, request, SAMPLE_QUESTION));
+	provider.scenarios.set(request, { '*': { usage: answered, no_usage: true, chunks: 2, pause_ms: 100 } });
 	const lines = (await run(command, token)).trim().split('\n').map((l) => JSON.parse(l));
 	check('stream without final usage', [lines.at(-1).type, lines[0].request], ['pending', request]);
 	const pending = await inspect(page, 'east', token, request, ['held', 'pending']);
@@ -212,7 +215,7 @@ async function interruptedCommand(page: Page, token: string) {
 	check('original command recovers final settlement', [known.type, equal(known.receipts, settled),
 		charged(settled), settled.at(-1)!.balance.spendable,
 		provider.log.filter((e) => e.ev === 'start' && e.attempt.startsWith('east/' + request + '#')).length],
-		['known', true, '0.000760000000', '19.998480000000', 1]);
+		['known', true, '0.000383800000', '19.998856200000', 1]);
 }
 
 async function teams(page: Page, personal: string) {
@@ -296,6 +299,14 @@ try {
 		await signIn(other, 'cy');
 		const otherToken = await issue(other);
 		await receiptJourney({ rt, page, other, token, otherToken, run, check, screenshot });
+	} else if (process.argv[3] === '--questions') {
+		const page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
+		const other = await browser.newPage();
+		await signIn(page, 'kim');
+		const token = await issue(page);
+		await signIn(other, 'cy');
+		const otherToken = await issue(other);
+		await questions({ rt, page, other, token, otherToken, run, check, inspect: (request, statuses) => inspect(page, 'prompts', token, request, statuses) });
 	} else {
 		const page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
 		page.setDefaultTimeout(7500);
@@ -320,7 +331,7 @@ try {
 } catch (cause) {
 	const e = cause instanceof Error ? cause : Error('Unexpected failure');
 	// Never log credentials, request headers, page HTML or Playwright traces.
-	const message = [e.message, e.stack?.split('\n').filter((s) => s.includes('private-journey.ts') || s.includes('receipt-journey.ts') || s.includes('journey-cases.ts'))].join('\n');
+	const message = [e.message, e.stack?.split('\n').filter((s) => s.includes('private-journey.ts') || s.includes('receipt-journey.ts') || s.includes('journey-cases.ts') || s.includes('question-journey.ts'))].join('\n');
 	console.error(secrets.reduce((s, value) => s.replaceAll(value, '[redacted]'), message).replace(/gnt\.[^\s]+/g, '[redacted]').slice(0, 900));
 	process.exitCode = 1;
 } finally {

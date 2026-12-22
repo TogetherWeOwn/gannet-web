@@ -24,11 +24,14 @@ command on the dashboard. This example uses a fixed request ID for replay.
 printf 'Authorization: Bearer %s\n' "$GANNET_KEY" | \
   curl -q -sS -N -H @- "$GANNET_ORIGIN/v1/chat" \
     -H 'Content-Type: application/json' \
-    -d '{"request":"first-visit","model":"deepseek-v4.1-flash-1214","input_tokens":4000,"max_output_tokens":2000}'
+    -d '{"request":"first-visit","model":"deepseek-v4.1-flash-1214","messages":[{"role":"user","content":"What is the capital of France?"}],"max_output_tokens":2000}'
 ```
 
 Set `GANNET_ORIGIN` to the private Web origin before using this example.
-The generated command includes the origin and a fresh request ID. Keep that ID.
+The generated command includes the origin, your question and a fresh request ID.
+Keep that ID. Core measures the question, holds its highest possible cost and
+refuses a token count beside it. The supplier is simulated. It answers by quoting
+the question, so the stream shows what arrived and not what a model would say.
 If the stream stops, look up the ID on **Receipts**. For the example run
 
 ```bash
@@ -93,12 +96,19 @@ npm run build
 node scripts/previous-reader.ts
 node scripts/receipt-routing.ts
 node scripts/private-journey.ts "$(mktemp -d)/receipts" --receipts
+node scripts/private-journey.ts "$(mktemp -d)/questions" --questions
 node scripts/private-journey.ts "$(mktemp -d)/proof"
 ```
 
 The routing check records the exact paths sent to a test binding. The
 `--receipts` run uses the paired Rust Worker to compare distinct charges on
 the same account through the API, links, direct loads, reloads and curl.
+
+The `--questions` run types different questions on the dashboard, runs each
+rendered command in Bash and follows it to the supplier, the receipt and one
+debit. It also covers an interruption, a changed body, refused prompts, wrong
+credentials, another tenant and failover. It checks that no question and no key
+is stored.
 
 The previous reader step needs Git history through `ca103d5`. It builds that
 revision's receipt component and pinned client. The harness supplies current
