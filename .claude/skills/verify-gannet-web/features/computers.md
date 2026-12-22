@@ -19,7 +19,7 @@ The page shows the shared credit, the hourly prices, each job with its fee and h
 Preconditions: the doctor says `healthy`.
 
 - **Running job.** Run `drive usd100-team link=Computers`. The **Fork** button and its form have the same fee.
-- **Pending job.** Run `drive usd250-team link=Computers`. New starts are paused and there is no start fee.
+- **Pending job.** Run `drive usd250-team link=Computers`. New starts are paused, so no button has a fee. Each job still shows its own **Start fee**.
 - **Included snapshot.** Run `drive zeros-team link=Computers`. The button says **Save included snapshot**, not a price of $0.00.
 - **Member.** Run `drive member-team link=Computers`. The page has no **Monthly credit** and no **Wallet**.
 - **Hidden amounts.** Run `npx playwright test tests/e2e/amounts.e2e.ts -g 'no amount is shown'` on the test build.

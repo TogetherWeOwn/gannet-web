@@ -13,7 +13,7 @@ This folder says how a person reaches each page with money on it, and what prove
 | Account | What it is for |
 |---|---|
 | `usd20-team` to `usd2000-team` | An owner on each of the six plans, with every request outcome and every kind of job that the plan allows |
-| `new-team` | An owner with no money and no history |
+| `new-team` | An owner with no history. The monthly credit is the full $20.00 and the wallet is empty |
 | `member-team` | A member, who sees no billing page and no split of the credit |
 | `zeros-team` | Amounts with leading zeros, which the contract allows |
 | `largest-team` | A balance of $9,223,372.036854775807, the largest amount |

@@ -20,7 +20,7 @@ The overview shows what the account can spend, what is held for running requests
 Preconditions: the doctor says `healthy`.
 
 - **Owner.** Run `drive usd2000-team`. The page has 20 requests, although the account has more.
-- **Empty account.** Run `drive new-team`. Both amounts are $0.00 and there are no requests.
+- **New account.** Run `drive new-team link=Billing`. **Spendable** is $20.00, **Held** is $0.00 and there are no requests. The billing page shows that all of it is monthly credit and the wallet has $0.00.
 - **Largest amount.** Run `drive largest-team`. No digit is lost.
 - **Incomplete history.** Run `npx playwright test tests/e2e/amounts.e2e.ts -g 'a history that is'` on the test build. `serve.ts` sends no damaged replies.
 
