@@ -13,7 +13,7 @@ const url = new URL('https://web.example/account/billing');
 const zero = '0.000000000000';
 export const due = '200.000000000000', secret = 'synthetic-only-billing-test-vector';
 // The hidden field with the orders that a quote named.
-export const list = 'earlier';
+export const list = 'shown';
 export const id = (n: number) => '00000000-0000-4000-8000-' + String(n).padStart(12, '0');
 
 // Core takes a new command only at the current revision, and each one that it takes adds one. A repeated one changes nothing.

@@ -174,20 +174,25 @@ export async function chosen(cookies: Jar, account: string, by: string) {
 			ticks = [...new Set([...ticks, ...marks.map((order) => own + order)])].slice(-most);
 			cookies.set(name, ticks.join(''), { path: '/account/billing', httpOnly: true, sameSite: 'lax', maxAge: 400 * 86400 });
 		},
-		// The orders that an owner should see before another purchase of this kind: each one that waits for payment, and each one of
-		// the same kind without a newer one that the owner ticked beside it. The last one of a kind has no newer one, so it is always
-		// here. It may be the very purchase that the owner is trying to make.
+		// The orders that an owner should see before this purchase: each one that waits for payment, and each one of the same kind
+		// without a newer one that the owner ticked beside it. A top-up of another amount is no such newer one for a top-up of this
+		// amount. So the last order of the kind and the last top-up of this amount are always here. Either may be the very purchase
+		// that the owner is trying to make. Core never reduces a top-up, so the amount due of its order is its amount.
 		// Core still takes a late payment for a declined top-up, and for no other declined order.
-		// Without a kind, the orders that wait for payment. The scheduler makes renewals and reloads.
-		async beside({ invoices }: Billing, kind?: Purchase['kind']): Promise<Order[]> {
+		// Without a purchase, the orders that wait for payment. The scheduler makes renewals and reloads.
+		async beside({ invoices }: Billing, purchase?: Purchase): Promise<Order[]> {
 			const orders = invoices.filter(({ kind, state }) => kind !== 'renew' && kind !== 'reload' && state !== 'refunded' && (state !== 'failed' || kind === 'topup'))
 				.map(({ key, kind, state, due }): Order => ({ key, kind, state, due }));
-			const kindOf = new Map(await Promise.all(orders.map(async ({ key, kind }) => [await mark(key), kind] as const)));
-			const passed = new Set(ticks.map((tick) => kindOf.get(tick.slice(0, size)) + tick.slice(size)));
+			const repeated = ({ kind, due }: Order) => purchase?.kind === 'topup' && kind === 'topup' && sameAmount(due, purchase.amount);
+			const ticked = new Map(await Promise.all(orders.map(async (order) => [await mark(order.key), order] as const)));
 			const waiting: Order[] = [], made: Order[] = [];
 			for (const order of orders) {
-				const fresh = !passed.has(order.kind + await mark(named(order)));
-				if (order.state === 'pending' ? fresh || kind : fresh && order.kind === kind) (order.state === 'pending' ? waiting : made).push(order);
+				const own = await mark(named(order));
+				const fresh = !ticks.some((tick) => {
+					const newer = tick.endsWith(own) && ticked.get(tick.slice(0, size));
+					return newer && newer.kind === order.kind && (repeated(newer) || !repeated(order));
+				});
+				if (order.state === 'pending' ? fresh || purchase : fresh && order.kind === purchase?.kind) (order.state === 'pending' ? waiting : made).push(order);
 			}
 			return [...waiting, ...made];
 		}
@@ -195,8 +200,8 @@ export async function chosen(cookies: Jar, account: string, by: string) {
 }
 
 // A checkout with no clear answer, as this request found it in the owner's browser. `proven` says that a selling build sent it, and `asked`
-// that this build first named every order beside it. Earlier builds left some out. `sent` has the stops that were sent at its revision and not
-// refused, `at` is when the checkout was last sent, and `names` are the cookies that hold it.
+// that this build first named every order beside it. Earlier builds left some out, also those that wrote `asked=yes`. `sent` has the stops
+// that were sent at its revision and not refused, `at` is when the checkout was last sent, and `names` are the cookies that hold it.
 export type Saved = { attempt: Attempt; proven: false | 'sent' | 'asked'; sent: Stop['op'][]; at: string; names: string[] };
 
 // Checkouts with no clear answer, kept in the owner's browser. Each can only be sent again with the same reference, amounts
@@ -245,7 +250,7 @@ export async function uncertain(cookies: Jar, account: string, by: string, secre
 			if (cookies.getAll || value) unreadable ||= !fields.get('by') || fields.get('by') === by;
 			continue;
 		}
-		const [at] = name.slice(plain.length + 1).split('-', 1), proven = await proves(value) && (fields.get('asked') === 'yes' ? 'asked' : 'sent');
+		const [at] = name.slice(plain.length + 1).split('-', 1), proven = await proves(value) && (fields.get('asked') === 'all' ? 'asked' : 'sent');
 		const same = open.find(({ attempt: { action, revision } }) => repeats(found.attempt, action, revision));
 		if (!same) open.push({ ...found, proven, at, names: [name] });
 		else Object.assign(same, {
@@ -259,7 +264,7 @@ export async function uncertain(cookies: Jar, account: string, by: string, secre
 	}
 	async function save({ attempt: { action: { purchase, ...action }, revision }, proven, sent, at, names }: Saved) {
 		const fields = Object.entries({ account, by, revision, ...purchase, ...action }).map(([field, value]) => [field, String(value)]);
-		const text = new URLSearchParams([...fields, ...(proven === 'asked' ? [['asked', 'yes']] : []), ...sent.map((op) => ['stop', op])]).toString();
+		const text = new URLSearchParams([...fields, ...(proven === 'asked' ? [['asked', 'all']] : []), ...sent.map((op) => ['stop', op])]).toString();
 		const proof = proven && key && btoa(String.fromCharCode(...new Uint8Array(await crypto.subtle.sign('HMAC', key, signed(text)))));
 		forget({ names });
 		cookies.set(cookies.getAll ? `${plain}+${at}-${crypto.randomUUID()}` : plain,

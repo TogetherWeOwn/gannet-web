@@ -146,13 +146,14 @@ test('two tabs that hold a quote buy once, and the second one learns of the firs
 	assert.deepEqual((await here.quote(...topup)).beside, [a.key]);
 });
 
-// The build before this one signed its open checkouts, and could have left the first order out of their quotes. The builds before the proof did not sign them.
+// Earlier builds could have left the first order out of the quote of an open checkout. The last one signed `asked=yes`, the ones before it signed
+// a checkout without that field, and the first ones signed nothing.
+const bare = (value: string) => value.replace(/&asked=all|&proof=.*/g, '');
+const signed = (text: string) => text + '&proof=' + createHmac('sha256', secret).update('gannet-web-checkout-v1\n' + text).digest('base64url');
 const left: Record<string, (value: string) => string> = {
-	'with a proof': (value) => {
-		const text = value.replace(/&asked=yes|&proof=.*/g, '');
-		return text + '&proof=' + createHmac('sha256', secret).update('gannet-web-checkout-v1\n' + text).digest('base64url');
-	},
-	'without a proof': (value) => value.replace(/&asked=yes|&proof=.*/g, '')
+	'with a proof that it asked': (value) => signed(bare(value) + '&asked=yes'),
+	'with a proof': (value) => signed(bare(value)),
+	'without a proof': bare
 };
 for (const [how, older] of Object.entries(left)) test(`a checkout that an earlier build left ${how} is compared with the orders of the account before it is sent again`, async () => {
 	const here = browser(page), { state } = here.core, { form: first } = await here.quote(...topup);
@@ -197,7 +198,7 @@ test('a confirmation from a page of an earlier build is not sent, whatever order
 	await here.send(first);
 	here.core.pay(first.key);
 	const { form } = await here.quote(...topup), older = Object.fromEntries(Object.entries(form).filter(([name]) => name !== list));
-	for (const said of [{}, { beside: '' }, { beside: first.key, another: 'yes' }, { named: '' }, { named: first.key, another: 'yes' }]) {
+	for (const said of [{}, { beside: '' }, { beside: first.key, another: 'yes' }, { named: '' }, { named: first.key, another: 'yes' }, { earlier: '' }, { earlier: first.key, another: 'yes' }]) {
 		const { status, sent, data } = await here.send({ ...older, ...said } as Fields);
 		assert.deepEqual([status, sent, data.reference], [409, [], form.key]);
 	}

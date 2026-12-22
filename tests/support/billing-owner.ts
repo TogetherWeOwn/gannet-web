@@ -67,7 +67,7 @@ export function makeOwner({ env, session, account: id, by }: Owner) {
 		const form = fields(action, revision);
 		form.set('account', id);
 		form.set('by', by);
-		if (action.op === 'checkout') form.set('earlier', shown);
+		if (action.op === 'checkout') form.set('shown', shown);
 		if (shown) form.set('another', 'yes');
 		const request = new Request(url, { method: 'POST', body: form });
 		const result = await actions.default({ locals, url, cookies, request } as never);

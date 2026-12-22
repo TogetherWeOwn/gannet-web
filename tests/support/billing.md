@@ -37,8 +37,8 @@ open checkout. Any other answer is unknown, and the checkout stays open.
 
 A browser can also lose that cookie, or never get the answer that sets it. So a missing cookie
 proves nothing. The account does: it has every order that Core took. Before a purchase, the quote
-names each order that waits for payment, and the last other one of the same kind. The owner checks them
-and ticks a box to buy another one. Both the quote and the checkout carry the names, and the server
+names each order that waits for payment, and the last other one of the same kind. Before a top-up it
+also names the last one of the same amount. The owner checks them and ticks a box to buy another one. Both the quote and the checkout carry the names, and the server
 refuses a checkout without the list, or without the tick if the list has any. Core takes a checkout
 only at the revision of its quote, so no order can be missing from the list of a checkout that it
 takes. That needs no other request. The page also shows each order that waits for payment.
@@ -55,6 +55,13 @@ last one of its kind, and the page names that one from then on instead of the or
 never records it, or its order is refunded or is a seat whose payment failed, the page names the
 earlier orders again. A tick for a seat never answers for a top-up, or the other way around. A retry of
 the same checkout needs no new tick, because Core records it at most once.
+
+A tick for a top-up never answers for one of another amount. An owner who lost the page of a $200 top-up
+can buy one for $50 on purpose and then try the $200 again. The $50 order alone would look like no reason
+to stop, so that quote names both. The tick for the $50 still counts for other amounts. So after purchases
+that were all ticked, a quote names two paid orders at most. The page compares the amount due of an order
+with the amount of the quote, and Core never reduces a top-up. The account does not say how many seats an
+order added, so for seats only the kind counts.
 
 The second cookie, `gannet_orders_` and the account, has a pair of short hashes for each order that a
 ticked checkout named: the checkout and the order. It keeps the last 170 pairs for 400 days. It only
@@ -113,12 +120,12 @@ sends again after its first answer was lost for good is refused too, and names t
 for in the invoices. The proof names one checkout at one revision, so a copy of it can buy nothing
 else. This build cannot replace a mistake in the cookies themselves, because both share them.
 
-The proof also covers the field `asked`, which says that this build named every order beside the
-checkout before it was first sent. Earlier builds left some out. So the page takes a checkout without
-that field like a new one, and names the orders of the account beside it before it is sent again. The
-paused build does the same for one that has the proof. A form from a page that an earlier build served
-has no list of orders, or one that leaves some out. It has no `earlier` field, so it is refused once,
-and the owner starts again from the page.
+The proof also covers the field `asked=all`, which says that this build named every order beside the
+checkout before it was first sent. Earlier builds left some out, also the last one, which wrote
+`asked=yes`. So the page takes a checkout without that field and value like a new one, and names the
+orders of the account beside it before it is sent again. The paused build does the same for one that has
+the proof. A form from a page that an earlier build served has no list of orders, or one that leaves some
+out. It has no `shown` field, so it is refused once, and the owner starts again from the page.
 
 A pause does not turn off auto-reload. If an owner left it on, Core still buys credit by itself.
 
@@ -174,12 +181,17 @@ The Core driver owns the temporary Worker, controlled API and scratch storage
 and closes them on exit. Keep only the redacted comparisons.
 
 The [consent test](../billing-consent.test.ts) does not know this rule. Its [buyer](billing-buyer.ts)
-decides for each purchase whether it is a wish from before or a new one, and ticks the box only for a
-new one. The test then compares the orders that Core has with those decisions. No wish may give two
-orders that count, and no order may follow another one of its kind without a tick that named the last
-one. It does so for each pair of steps between two purchases, such as a refused seat and a late payment.
+decides for each purchase whether it is a wish from before or a new one. For a new one the buyer ticks
+the box. For an old one the buyer reads the list, and ticks only if no order on it has the kind and
+amount of that wish. The test then compares the orders that Core has with those decisions. No wish may
+give two orders that count. No order may follow another one of its kind, or another top-up of its amount,
+without a tick that named the last such order. It does so for each pair of steps between two purchases,
+such as a refused seat and a late payment.
+
 Do not work out its expected orders from the ticks that the page keeps. An earlier test did, and passed
-while a tick for a refused seat hid a paid top-up.
+while a tick for a refused seat hid a paid top-up. Do not let the buyer stop at every box either. The
+buyer of the test after that did, so it never bought a $200 top-up again beside a box that named only
+a $50 one. It also had one amount only.
 
 The Boat suite checks this form adapter with a controlled binding. The Core
 suite checks the same Web signer and response decoder with a built Rust Worker.

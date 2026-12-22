@@ -43,7 +43,7 @@ export const load = async (event) => {
 			if (read.some(({ said }) => said === 'unclear')) return unavailable;
 			for (const o of read) if (o.said === 'open') await saved.merge(o); else saved.settle(o, o.said === 'recorded');
 			const open = read.filter(({ said }) => said === 'open');
-			const beside = await Promise.all(open.filter(unasked).map(({ attempt }) => choices.beside(billing, attempt.action.purchase.kind)));
+			const beside = await Promise.all(open.filter(unasked).map(({ attempt }) => choices.beside(billing, attempt.action.purchase)));
 			return {
 				state: 'owner' as const, billing, plans, key: crypto.randomUUID(), ...offer(open), settled: saved.news(), unpaid: await choices.beside(billing),
 				beside: [...new Map(beside.flat().map((order) => [order.key, order])).values()], ...damaged, ...(paused && { paused })
@@ -76,7 +76,7 @@ export const actions = {
 			// The orders that the page showed beside this checkout, and whether the owner wants another one. Core takes a checkout only at
 			// the revision of its quote, so an account that takes it has no order that the quote did not show. Earlier builds left out
 			// orders that this one shows. Their fields have other names, so their forms do not pass for a full list.
-			const list = form.get('earlier');
+			const list = form.get('shown');
 			shown = typeof list === 'string' ? list : null;
 			another = form.get('another') === 'yes';
 			settled = String(form.get('settled') ?? '');
@@ -120,7 +120,7 @@ export const actions = {
 			if (action.op === 'quote' && current.quote) {
 				return {
 					account: account.id, by: user.id, key: crypto.randomUUID(),
-					purchase: action.purchase, quote: current.quote, revision: current.revision, beside: await choices.beside(current, action.purchase.kind)
+					purchase: action.purchase, quote: current.quote, revision: current.revision, beside: await choices.beside(current, action.purchase)
 				};
 			}
 			if (!confirms(current, action, expected!, saved.open)) throw new Error();

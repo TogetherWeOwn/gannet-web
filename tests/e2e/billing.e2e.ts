@@ -105,7 +105,7 @@ test('a page that names the orders again asks again, also after the owner went b
 	const fields = await confirm.evaluate((form: HTMLFormElement) => [...new FormData(form)] as [string, string][]);
 	const { account } = Object.fromEntries(fields);
 	await page.context().addCookies([{
-		name: `gannet_checkout_${account}+1-${crypto.randomUUID()}`, value: new URLSearchParams(fields.filter(([name]) => name !== 'earlier')).toString(),
+		name: `gannet_checkout_${account}+1-${crypto.randomUUID()}`, value: new URLSearchParams(fields.filter(([name]) => name !== 'shown')).toString(),
 		domain: 'localhost', path: '/account/billing'
 	}]);
 	await page.goto(path + 'declined');

@@ -68,7 +68,7 @@ function browser(here = core(), account = 'team-one', user = 'owner-one', held =
 		};
 		const grant = { user, expires: Date.now() + 60_000, accounts: [{ id: upgrade.account, generation: '7' }] };
 		const event = {
-			url, cookies, request: new Request(url, { method: 'POST', body: new URLSearchParams({ account, by: user, ...(fields?.op === 'checkout' && { earlier: '' }), settled: news, ...fields }) }),
+			url, cookies, request: new Request(url, { method: 'POST', body: new URLSearchParams({ account, by: user, ...(fields?.op === 'checkout' && { shown: '' }), settled: news, ...fields }) }),
 			platform: { env: { GANNET_ACCESS: JSON.stringify({ [digest]: grant }), GANNET_BILLING_KEY: 'synthetic-only-billing-test-vector', GANNET_BILLING: { fetch } } },
 			locals: { access: { account: { core: upgrade.account, id: account }, user: { id: user }, role: 'owner', session: ticket + '.' + upgrade.account } }
 		} as never;
