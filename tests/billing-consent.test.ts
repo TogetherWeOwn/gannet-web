@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import * as page from '../src/routes/account/billing/+page.server.ts';
+import type { Attempt } from '../src/lib/billing.ts';
+import { list } from './support/billing-browser.ts';
 import { histories, start, steps, type End, type What } from './support/billing-buyer.ts';
 
 // Each case is written as what an owner decides and what happens to the account. The orders that it should give follow from the decisions alone.
@@ -46,6 +48,27 @@ test('an order that waits for payment stays on the page after a tick for somethi
 	await tries('topup', 'the same');
 	await tries('seat', 'another');
 	assert.deepEqual(((await here.send(null)).page.unpaid as { key: string }[]).map(({ key }) => key), orders.map(({ key }) => key));
+});
+
+test('an order that waits for payment is named before each purchase, also after a tick for it', async () => {
+	const { here, core, orders, tries } = start(page);
+	await tries('topup', 'the same');
+	await tries('topup', 'another');
+	const [first, second] = orders;
+	for (const [kind, more] of [['topup', { amount: '200.00' }], ['add_seats', { seats: '1' }]] as const) assert.deepEqual((await here.quote(kind, more)).beside.toSorted(), [first.key, second.key].sort());
+	core.pay(first.key);
+	assert.deepEqual((await here.quote('topup', { amount: '200.00' })).beside, [second.key]);
+});
+
+test('a retry of a checkout that this build sent needs no list and no tick, so a page of another build can send it too', async () => {
+	const { here, core, orders, tries } = start(page);
+	await tries('topup', 'the same');
+	core.pay(orders[0].key);
+	await tries('topup', 'another', 'lost before Core');
+	const { action: { purchase, ...action }, revision } = (await here.send(null)).page.retry as Attempt;
+	const form = Object.fromEntries(Object.entries({ ...purchase, ...action, revision }).map(([name, value]) => [name, String(value)]));
+	assert.deepEqual([(await here.send(form)).status, orders.map(({ key }) => key)], [200, [orders[0].key, action.key]]);
+	assert.deepEqual([(await here.send({ ...form, [list]: '' })).status, orders.length], [200, 2]);
 });
 
 test('two tabs with a tick for the same order give one more, whichever answer writes its cookies last', async () => {
