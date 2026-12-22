@@ -27,12 +27,14 @@
 	}
 
 	async function copy() {
+		const copied = request;
+		let result = 'Command copied.';
 		try {
 			await navigator.clipboard.writeText(command);
-			feedback = 'Command copied.';
 		} catch {
-			feedback = 'Select the command and copy it manually.';
+			result = 'Select the command and copy it manually.';
 		}
+		if (copied === request) feedback = result;
 	}
 </script>
 

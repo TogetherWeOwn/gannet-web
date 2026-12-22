@@ -146,11 +146,13 @@ function interrupt(command: string, token: string, after: number) {
 			detached: true, stdio: ['ignore', 'pipe', 'ignore'], env: { PATH: process.env.PATH, GANNET_KEY: token }
 		});
 		const lines: Line[] = [];
-		let buffer = '';
+		let buffer = '', sent = false;
 		child.stdout.setEncoding('utf8').on('data', (s) => {
 			buffer += s;
 			for (let i; (i = buffer.indexOf('\n')) >= 0; buffer = buffer.slice(i + 1)) lines.push(JSON.parse(buffer.slice(0, i)));
-			if (lines.filter((l) => l.type === 'chunk').length >= after) process.kill(-child.pid!, 'SIGINT');
+			if (sent || lines.filter((l) => l.type === 'chunk').length < after) return;
+			sent = true;
+			process.kill(-child.pid!, 'SIGINT');
 		});
 		child.on('close', () => resolve(lines));
 	});
