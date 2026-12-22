@@ -91,7 +91,7 @@ test('a lost and paid top-up is named with its amount, state and reference after
 test('each quote names the last top-up of its amount and the last one of all, whatever was bought in between', async () => {
 	const { here, core } = start(page), last = new Map<string, string>();
 	let newest: string | undefined;
-	for (const amount of ['200.00', '50.00', '75.00', '50.00', '10000.00', '200.00', '75.00', '200.00', '50.00', '50.00']) {
+	for (const amount of ['200.00', '50.00', '200.01', '50.00', '10000.00', '200.00', '200.01', '200.00', '50.00', '50.00']) {
 		const { form, beside } = await here.quote(...usd(amount));
 		assert.deepEqual(beside, [...new Set([last.get(amount), newest])].filter((key) => key !== undefined), amount);
 		assert.equal((await here.send({ ...form, another: 'yes' })).status, 200);

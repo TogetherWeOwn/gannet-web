@@ -159,15 +159,17 @@ for (const [how, older] of Object.entries(left)) test(`a checkout that an earlie
 	const here = browser(page), { state } = here.core, { form: first } = await here.quote(...topup);
 	await here.send(first);
 	here.core.pay(first.key);
+	const { form: other } = await here.quote('topup', { amount: '50.00' });
+	await here.send({ ...other, another: 'yes' });
 	const { form } = await here.quote(...topup);
 	await here.send({ ...form, another: 'yes' }, { fate: 'lost before Core' });
-	for (const [name, value] of here.held) if (name.startsWith('gannet_orders_')) here.held.delete(name); else here.held.set(name, older(value));
+	for (const [name, value] of here.held) if (name.startsWith('gannet_checkout_')) here.held.set(name, older(value));
 	const { page: { retry, beside } } = await here.send(null);
-	assert.deepEqual([(retry as { action: { key: string } }).action.key, keys(beside)], [form.key, [first.key]]);
+	assert.deepEqual([(retry as { action: { key: string } }).action.key, keys(beside)], [form.key, [other.key, first.key]]);
 	// Without a reading there is nothing to compare it with.
 	assert.equal((await here.send(null, { reads: false })).page.unchecked, true);
-	assert.deepEqual([(await here.send(form)).status, state.orders.length], [409, 1]);
-	assert.deepEqual([(await here.send({ ...form, another: 'yes' })).status, state.orders.length], [200, 2]);
+	assert.deepEqual([(await here.send(form)).status, state.orders.length], [409, 2]);
+	assert.deepEqual([(await here.send({ ...form, another: 'yes' })).status, state.orders.length], [200, 3]);
 });
 
 test('reloads, refunded orders and seats whose payment failed are not shown as earlier purchases', async () => {
