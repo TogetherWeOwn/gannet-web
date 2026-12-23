@@ -28,21 +28,32 @@ export function unread(retry: { action: object; revision: number } | null | unde
 }
 export const id = (n: number) => '00000000-0000-4000-8000-' + String(n).padStart(12, '0');
 
+// How long Core waits for the payment of a plan or of seats. No answer of Core says this, so the page must not name it.
+export const hold = 30 * 60_000;
+const forPlan = (kind: string) => kind !== 'topup' && kind !== 'reload';
+
 // Core takes a new command only at the current revision, and each one that it takes adds one. A repeated one changes nothing.
 export function core() {
-	const state = { revision: 2, cancel: false, reload: true, orders: [] as { key: string; kind: string; state: string; due: string }[], taken: new Set<string>(),
+	const state = { now: upgrade.as_of_ms, revision: 2, cancel: false, reload: true, orders: [] as { key: string; kind: string; state: string; due: string }[], taken: new Set<string>(),
 		// What each order bought. Core keeps it, and its answer does not have it.
-		bought: new Map<string, Fields>() };
+		bought: new Map<string, Fields>(), expires: new Map<string, number>() };
 	const view = () => ({
-		...upgrade, quote: null as object | null, stock: { ...upgrade.stock, revision: state.revision }, cancel_at_end: state.cancel,
+		...upgrade, quote: null as object | null, as_of_ms: state.now, review: state.orders.some((order) => order.state === 'review'), stock: { ...upgrade.stock, revision: state.revision }, cancel_at_end: state.cancel,
 		reload: { ...upgrade.reload, enabled: state.reload, amount: '10.000000000000', cap: '50.000000000000' },
-		invoices: [...upgrade.invoices, ...state.orders.map((order) => ({ ...order, grant: zero, refund: zero, settled: false }))]
+		invoices: [...upgrade.invoices, ...state.orders.map((order) => ({ ...order, grant: zero, refund: zero, settled: false, ...(order.state === 'review' && { disputed: order.due }) }))]
 	});
 	const move = (to: string) => (key: string) => { state.orders.find((order) => order.key === key)!.state = to; state.revision++; };
+	const add = (key: string, kind: string, due: string, to = 'pending') => { state.orders.push({ key, kind, state: to, due }); state.expires.set(key, state.now + hold); };
 	return {
 		state, view,
-		// Core takes a late payment for a declined top-up, so `pay` works after `decline`.
-		pay: move('paid'), decline: move('failed'), refund: move('refunded'),
+		// Core takes a late payment for a top-up, also for a declined one. A late one for a plan or for seats gives nothing, and all spending stops.
+		pay(key: string) {
+			const { kind, state: was } = state.orders.find((order) => order.key === key)!;
+			move(forPlan(kind) && (was === 'failed' || state.now >= state.expires.get(key)!) ? 'review' : 'paid')(key);
+		},
+		// The paid term is over, and Core opens the invoice for the next one.
+		renew(key: string) { state.now = Math.max(state.now, upgrade.renew_at_ms); add(key, 'renew', '20.000000000000'); state.revision++; },
+		decline: move('failed'), refund: move('refunded'),
 		answer({ action, expected_revision }: { action: { op: string; key: string; purchase: Fields; expected_due: string }; expected_revision?: number }) {
 			const bill = action.purchase?.amount ?? zero;
 			if (action.op === 'quote') return Response.json({ ...view(), quote: { bill, offset: zero, due: bill, grant: zero, reclaim: zero } });
@@ -52,7 +63,7 @@ export function core() {
 			state.revision++;
 			if (action.op === 'cancel') state.cancel = true;
 			else if (action.op === 'disable') state.reload = false;
-			else if (action.op === 'checkout') state.bought.set(action.key, action.purchase) && state.orders.push({ key: action.key, kind: action.purchase.kind, state: action.purchase.kind === 'remove_seats' ? 'paid' : 'pending', due: action.expected_due });
+			else if (action.op === 'checkout') { state.bought.set(action.key, action.purchase); add(action.key, action.purchase.kind, action.expected_due, action.purchase.kind === 'remove_seats' ? 'paid' : 'pending'); }
 			return Response.json(view());
 		}
 	};
