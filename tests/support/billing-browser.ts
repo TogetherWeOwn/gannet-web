@@ -30,35 +30,54 @@ export const id = (n: number) => '00000000-0000-4000-8000-' + String(n).padStart
 
 // How long Core waits for the payment of a plan or of seats. No answer of Core says this, so the page must not name it.
 export const hold = 30 * 60_000;
+const term = 30 * 24 * 60 * 60_000;
 const forPlan = (kind: string) => kind !== 'topup' && kind !== 'reload';
 
+// The rules that decide what a payment gives, read in the source of Core. The owner of Core has a private revision that changes two of them, so advice on
+// the page has to be true with both. Neither is Core itself.
+export const cores = {
+	'ab81776a': { seatsDuringHold: false, lateRenewal: false },
+	'the private 87697c20 on ab81776a': { seatsDuringHold: true, lateRenewal: true }
+};
+
 // Core takes a new command only at the current revision, and each one that it takes adds one. A repeated one changes nothing.
-export function core() {
-	const state = { now: upgrade.as_of_ms, revision: 2, cancel: false, reload: true, orders: [] as { key: string; kind: string; state: string; due: string }[], taken: new Set<string>(),
+export function core(rules = cores['ab81776a']) {
+	const state = { now: upgrade.as_of_ms, revision: 2, cancel: false, reload: true, orders: [] as { key: string; kind: string; state: string; due: string; refund?: string }[], taken: new Set<string>(),
+		// Credit that work in progress holds, whether the monthly credit changed since the last quote, and the end of the paid term.
+		held: zero, used: false, renews: upgrade.renew_at_ms,
+		// What a plan or seats cost, if a test needs them to cost anything.
+		price: zero,
 		// What each order bought. Core keeps it, and its answer does not have it.
 		bought: new Map<string, Fields>(), expires: new Map<string, number>() };
 	const view = () => ({
-		...upgrade, quote: null as object | null, as_of_ms: state.now, review: state.orders.some((order) => order.state === 'review'), stock: { ...upgrade.stock, revision: state.revision }, cancel_at_end: state.cancel,
+		...upgrade, quote: null as object | null, as_of_ms: state.now, held: state.held, renew_at_ms: state.renews, review: state.orders.some((order) => order.state === 'review'), stock: { ...upgrade.stock, revision: state.revision }, cancel_at_end: state.cancel,
 		reload: { ...upgrade.reload, enabled: state.reload, amount: '10.000000000000', cap: '50.000000000000' },
-		invoices: [...upgrade.invoices, ...state.orders.map((order) => ({ ...order, grant: zero, refund: zero, settled: false, ...(order.state === 'review' && { disputed: order.due }) }))]
+		invoices: [...upgrade.invoices, ...state.orders.map((order) => ({ grant: zero, refund: zero, ...order, settled: false, ...(order.state === 'review' && { disputed: order.due }) }))]
 	});
 	const move = (to: string) => (key: string) => { state.orders.find((order) => order.key === key)!.state = to; state.revision++; };
 	const add = (key: string, kind: string, due: string, to = 'pending') => { state.orders.push({ key, kind, state: to, due }); state.expires.set(key, state.now + hold); };
 	return {
 		state, view,
-		// Core takes a late payment for a top-up, also for a declined one. A late one for a plan or for seats gives nothing, and all spending stops.
+		// A payment that Core does not accept gives nothing, and all spending stops. A top-up can be late or declined before, but no payment is accepted while
+		// another order is under review.
 		pay(key: string) {
-			const { kind, state: was } = state.orders.find((order) => order.key === key)!;
-			move(forPlan(kind) && (was === 'failed' || state.now >= state.expires.get(key)!) ? 'review' : 'paid')(key);
+			const { kind, state: was } = state.orders.find((order) => order.key === key)!, renewal = kind === 'renew';
+			const late = state.now >= state.expires.get(key)! && !(renewal && rules.lateRenewal), held = state.held !== zero && !(kind === 'add_seats' && rules.seatsDuringHold);
+			const lost = state.orders.some((order) => order.state === 'review') || forPlan(kind) && (was === 'failed' || late || held || kind === 'upgrade' && state.used);
+			if (renewal && !lost) state.renews = state.now + term;
+			move(lost ? 'review' : 'paid')(key);
 		},
+		// Some of the money went back. The order stays under review.
+		returnPart(key: string, refund: string) { state.orders.find((order) => order.key === key)!.refund = refund; state.revision++; },
 		// The paid term is over, and Core opens the invoice for the next one.
-		renew(key: string) { state.now = Math.max(state.now, upgrade.renew_at_ms); add(key, 'renew', '20.000000000000'); state.revision++; },
+		renew(key: string) { state.now = Math.max(state.now, state.renews); add(key, 'renew', '20.000000000000'); state.revision++; },
 		decline: move('failed'), refund: move('refunded'),
 		answer({ action, expected_revision }: { action: { op: string; key: string; purchase: Fields; expected_due: string }; expected_revision?: number }) {
-			const bill = action.purchase?.amount ?? zero;
+			const bill = action.purchase?.amount ?? (action.purchase?.kind === 'remove_seats' ? zero : state.price);
 			if (action.op === 'quote') return Response.json({ ...view(), quote: { bill, offset: zero, due: bill, grant: zero, reclaim: zero } });
 			if (action.op === 'view' || state.taken.has(action.key)) return Response.json(view());
 			if (expected_revision !== state.revision) return Response.json({ error: 'billing_conflict' }, { status: 409 });
+			if (action.op === 'cancel' && state.held !== zero) return Response.json({ error: 'resolve_holds' }, { status: 409 });
 			state.taken.add(action.key);
 			state.revision++;
 			if (action.op === 'cancel') state.cancel = true;

@@ -51,7 +51,7 @@ test('a $95 upgrade still awaits payment after reload. The $5 monthly balance is
 	await expect(row).toContainText('Awaiting payment');
 	await expect(row.locator('data')).toHaveText(['$95.00', '$0.00', '$0.00']);
 	await expect(page.getByTestId('billing').locator('data').first()).toHaveText('$5.00');
-	await expect(page.getByTestId('late')).toContainText('cannot tell whether it is too late to pay');
+	await expect(page.getByTestId('late')).toContainText('cannot tell whether billing still accepts the payment');
 });
 
 test('a confirmed checkout keeps its reference while billing cannot be read', async ({ page }) => {
@@ -93,7 +93,7 @@ test('an unpaid renewal and a payment that bought nothing say what stopped, and 
 		expect(await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth)).toBeLessThanOrEqual(0);
 	}
 	await expect(page.getByRole('alert')).toContainText('Billing recorded the payment of invoice seat, but gave no plan, seats or credit for it.');
-	await expect(page.getByRole('alert')).toContainText('only after a full refund. This page cannot start or promise one.');
+	await expect(page.getByRole('alert')).toContainText('A partial refund does not. This page cannot start or promise one.');
 	await expect(page.getByTestId('review').locator('dd')).toHaveText(['$10.00', '$0.00']);
 });
 

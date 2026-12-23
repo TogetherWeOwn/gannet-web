@@ -516,18 +516,18 @@ test('a stop of another revision than the open checkout may stand beside its inv
 		}
 		// Such a stop is not kept beside the checkout, and neither is one that Core refused or one of another owner in this browser.
 		const early = { ...at(3, invoice), ...made };
-		const { cookies, look, send } = owner();
+		const { look, send } = owner(), shared = owner();
 		assert.equal(await send(lost), 503);
 		assert.equal(await send(lost, { ...stop, key: key.replace(/1$/, '3'), revision: '1' }), 503);
 		assert.equal(await send(refuse(409, { error: 'billing_conflict' }), { ...stop, key: key.replace(/1$/, '4'), revision: '2' }), 409);
 		const after = await look(early);
 		assert.deepEqual('settled' in after && after.settled, { key, recorded: true });
-		assert.equal(await send(lost), 503);
-		assert.equal(await send(lost, { ...stop, key: key.replace(/1$/, '3'), revision: '2' }), 503);
-		const [[name, { value, options }]] = [...cookies.held].filter(([name]) => name.startsWith('gannet_checkout_'));
-		cookies.held.set(name, { value: value.replace(user.id, 'someone'), options });
-		assert.equal(await send(lost), 503);
-		const own = await look(early);
+		assert.equal(await shared.send(lost), 503);
+		assert.equal(await shared.send(lost, { ...stop, key: key.replace(/1$/, '3'), revision: '2' }), 503);
+		const [[name, { value, options }]] = shared.cookies.held;
+		shared.cookies.held.set(name, { value: value.replace(user.id, 'someone'), options });
+		assert.equal(await shared.send(lost), 503);
+		const own = await shared.look(early);
 		assert.deepEqual('settled' in own && own.settled, { key, recorded: true });
 	}
 });
@@ -576,6 +576,7 @@ test('a checkout is recorded only by its own invoice. Any other answer keeps it 
 	assert.equal(await send(async () => Response.json(at(3, invoice))), 200);
 	assert.equal(await open(), null);
 	for (const other of [{ due: '1.000000000000' }, { due: '95.000000000001' }, { kind: 'topup' }, { key: key.replace(/1$/, '2') }]) {
+		const { open, send } = owner();
 		assert.equal(await send(async () => Response.json(at(3, { ...invoice, ...other }))), 503);
 		assert.deepEqual(await open(), { action: attempt, revision: 2 });
 	}
