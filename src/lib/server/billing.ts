@@ -253,6 +253,11 @@ export async function uncertain(cookies: Jar, account: string, by: string, secre
 			proven: proven === 'asked' ? proven : same.proven || proven, sent: [...new Set([...same.sent, ...found.sent])], at: same.at > at ? same.at : at, names: [...same.names, name]
 		});
 	}
+	// Copies of one checkout can get different answers. A clear one settles it for every copy, so the copy without an answer goes and offers no retry.
+	for (const o of open.filter(({ attempt }) => settled.has(attempt.action.key))) {
+		forget(o);
+		open.splice(open.indexOf(o), 1);
+	}
 	open.sort((a, b) => b.attempt.revision - a.attempt.revision || b.at.localeCompare(a.at));
 
 	function forget({ names }: Pick<Saved, 'names'>) {

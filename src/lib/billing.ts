@@ -33,7 +33,8 @@ export const invoiceKind = {
 	reload: 'Auto-reload'
 } as const;
 
-// Core gives a plan or seats only for a payment that comes in time, and never says when that time ends. It takes a payment for the wallet at any time.
+// Core gives a plan or seats only for a payment that comes in time and fits the account as it is then, and never says when that time ends. A payment for the
+// wallet has no such limit. During the review of another order, no payment gives anything.
 export const forPlan = ({ kind }: Pick<Order, 'kind'>) => kind !== 'topup' && kind !== 'reload';
 
 export const invoiceState = {

@@ -71,19 +71,30 @@ failed top-up is named before another one, and the page says why. Core does not 
 order after a failed payment, so those are not named. Neither are reloads, renewals and refunded orders.
 
 Core takes the payment for a plan or for seats only for a limited time after the order, and never says
-when that time ends. A payment that comes later gives no plan, seats or credit. It puts the account under
-review, which stops all spending, and only a full refund ends that review. So the page says that it cannot
-tell whether it is too late to pay such an invoice. It does not work out a limit from the time of an order or
-from its own clock. A payment for a top-up has no such limit. The page says separately what Core's two times
-show. From the end of the paid term until a paid renewal or the end of the plan, new spending is stopped
-and Core takes no plan change, so the page offers only a top-up and says that it does not start spending.
-[The tests of this text](../billing-late.test.ts) read the page of both builds.
+when that time ends. A payment in time can be lost too, if the account changed after the order. An upgrade
+gives nothing if the monthly credit was used or held since, and a payment for the wallet gives nothing during
+the review of another order. Such a payment puts the account under review, which stops all spending. A full
+refund ends that review, and a partial one does not. So the page says that it cannot tell whether billing
+still accepts the payment of an open invoice, and during a review it says not to pay any. The quote and the
+retry say that the account changes only if billing accepts the payment.
+
+The page names no limit and no rule as certain, and works out nothing from its own clock. The owner of Core
+has a private change that also accepts seats while credit is held, and a renewal that is paid late. The text
+is true with and without it. The page says separately what Core does show. From the end of the paid term until a
+paid renewal or the end of the plan, new spending is stopped and Core takes no plan change, so the page offers
+only a top-up and says that it does not start spending. While credit is held or a plan invoice waits, Core
+refuses to cancel, so no notice offers it. A payment under review whose invoice has no credit gave nothing,
+also after a part of it went back. For an invoice that has credit, the page says that it cannot tell what ends
+the review. [The tests of this text](../billing-late.test.ts) read the page of both builds over a small Core
+with both sets of rules. They are no proof about Core itself.
 
 What became of a checkout is news too, and any reading can be one that nobody sees. So the answer or the
 reading that settles a checkout moves it to a third cookie, `gannet_settled_`, the account and the reference.
 Every page shows it until the owner sends a form from a page that shows it, also a page that cannot read
 billing. An order that waits for payment is named with its amount instead. If there are several, a
-recorded checkout comes first. The page says when it finds a checkout cookie that it cannot read, and
+recorded checkout comes first. A form that was sent twice can leave both a clear answer and a cookie without
+one. The clear answer counts for every copy, so that cookie goes and the page offers no retry of that checkout.
+Other open checkouts keep theirs. The page says when it finds a checkout cookie that it cannot read, and
 leaves the cookie for a build that can.
 
 A form can be on its way twice. So a refusal by this page never says that nothing was sent. It says

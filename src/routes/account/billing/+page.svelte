@@ -9,6 +9,7 @@
 	import { time } from '#lib/format.ts';
 	import type { PageProps } from './$types';
 
+	const zero = '0.000000000000';
 	let { data, form }: PageProps = $props();
 	const plans = $derived(data.state === 'owner' ? data.plans : []);
 	const price = (tier: TierId) => usd(plans.find((p) => p.id === tier)!.seat_price);
@@ -17,8 +18,10 @@
 	const ended = $derived(data.state === 'owner' && data.billing.renew_at_ms !== null && data.billing.as_of_ms >= data.billing.renew_at_ms);
 	const renews = $derived(data.state === 'owner' && data.billing.tier !== null && !data.billing.cancel_at_end && !ended);
 	const planOrders = $derived(data.state === 'owner' ? data.billing.invoices.filter((i) => i.state === 'pending' && forPlan(i)) : []);
+	// Billing refuses to cancel while a plan invoice waits or credit is held.
 	const stops = $derived([
-		data.state === 'owner' && data.billing.reload.enabled && 'turn off auto-reload', renews && !planOrders.length && 'cancel at renewal'
+		data.state === 'owner' && data.billing.reload.enabled && 'turn off auto-reload',
+		data.state === 'owner' && renews && !planOrders.length && sameAmount(data.billing.held, zero) && 'cancel at renewal'
 	].filter(Boolean).join(' or '));
 	const settled = $derived((data.state === 'owner' || data.state === 'unavailable') && data.settled || null);
 	// The checkout that this page answers for. No other notice repeats it.
@@ -94,6 +97,15 @@
 	</form>
 {/snippet}
 
+{#snippet accepted(p: Purchase, grant: string)}
+	{#if p.kind === 'topup'}
+		The wallet gets {usd(grant)} only if billing accepts its payment. While an order is under review, a payment can give nothing.
+	{:else}
+		Your plan, seats and credit change only if billing accepts its payment.
+		One that comes too late, or after the account changed, can give nothing and stop all spending for a review.
+	{/if}
+{/snippet}
+
 {#snippet refresh(label: string)}
 	<a href={page.url.pathname + page.url.search} data-sveltekit-reload>{label}</a>
 {/snippet}
@@ -127,11 +139,11 @@
 				{#if p.kind === 'remove_seats'}
 					This removes {seats} and {usd(action.expected_reclaim)} of monthly credit at once, without a payment.
 					{usd(action.expected_offset)} is credited toward future invoices.
-				{:else if p.kind === 'topup'}
-					This creates an unpaid invoice for {usd(action.expected_due)}. The wallet gets {usd(action.expected_grant)} only after payment.
 				{:else}
-					This creates an unpaid invoice for {usd(action.expected_due)}. Your plan, seats and credit change only after a payment that comes in time.
-					You cannot change or cancel the plan until the payment processor confirms that this invoice is paid or can no longer be paid. Waiting alone does not end that.
+					This creates an unpaid invoice for {usd(action.expected_due)}. {@render accepted(p, action.expected_grant)}
+					{#if p.kind !== 'topup'}
+						You cannot change or cancel the plan until the payment processor confirms that this invoice is paid or can no longer be paid. Waiting alone does not end that.
+					{/if}
 				{/if}
 				If billing already recorded this checkout, a retry changes nothing.
 			</p>
@@ -227,7 +239,7 @@
 				{#if renewal}Renewal invoice <code>{renewal.key}</code> awaits payment.{:else}Billing has not recorded yet what follows it.{/if}
 			</p>
 			<p>
-				New spending starts again when billing records a payment for the next term in time, or the end of the plan.
+				New spending starts again when billing accepts a payment for the next term, or records the end of the plan.
 				A top-up adds credit to the wallet but does not start spending again.
 			</p>
 		</section>
@@ -245,8 +257,7 @@
 	{/if}
 	{#if b.review}
 		{@const disputed = b.invoices.filter((i) => i.disputed !== null)}
-		{@const unused = disputed.filter((i) => i.state === 'review' && [i.grant, i.refund].every((amount) => sameAmount(amount, '0.000000000000')))}
-		{@const others = disputed.length - unused.length}
+		{@const gaveNothing = (i: typeof disputed[number]) => i.state === 'review' && sameAmount(i.grant, zero)}
 		<div role="alert" class="panel alert">
 			<h2>Billing is under review</h2>
 			<p>New spending is paused. Your credit stays on the account, and work in progress can still finish.</p>
@@ -259,20 +270,34 @@
 				{/each}
 				<dt>Spendable now</dt><dd><Money amount="0.000000000000" /></dd>
 			</dl>
-			{#each unused as { key } (key)}
+			{#each disputed as invoice (invoice.key)}
 				<p>
-					Billing recorded the payment of invoice <code>{key}</code>, but gave no plan, seats or credit for it.
-					A payment that comes too late is one reason. Do not pay again.
+					{#if gaveNothing(invoice)}
+						Billing recorded the payment of invoice <code>{invoice.key}</code>, but gave no plan, seats or credit for it.
+						{#if !sameAmount(invoice.refund, zero)}{usd(invoice.refund)} of it went back.{/if}
+						It may have come {forPlan(invoice) ? 'too late, or after the account changed' : 'during another review'}. This page cannot tell why. Do not pay it again.
+					{:else if invoice.state === 'review'}
+						Invoice <code>{invoice.key}</code> gave what it was for, and is under review now. This page cannot tell what ends that.
+					{:else}
+						The payment processor's records do not explain invoice <code>{invoice.key}</code> yet.
+					{/if}
 				</p>
+			{:else}
+				<p>The payment processor's records do not explain a payment yet.</p>
 			{/each}
-			{#if unused.length}<p>Billing ends such a review only after a full refund. This page cannot start or promise one.</p>{/if}
-			{#if others || !unused.length}
+			{#if disputed.some((i) => gaveNothing(i) && !sameAmount(i.due, zero))}
+				<p>A full refund ends the review of an invoice that gave nothing. A partial refund does not. This page cannot start or promise one.</p>
+			{/if}
+			{#if b.invoices.some((i) => i.state === 'pending')}
 				<p>
-					The payment processor's records do not explain {unused.length ? 'the other payments' : others > 1 ? 'these payments' : 'this payment'} yet.
-					Spending stays stopped until they do. Another check of the records may not settle that.
+					Do not pay an open invoice while billing is under review, also not one for a top-up.
+					Billing can take that payment under review too and give nothing for it.
 				</p>
 			{/if}
-			<p>Send billing support the invoice reference. Waiting alone does not end the review.</p>
+			<p>
+				Spending stays stopped until every review ends. Waiting or another check of the records may not end one.
+				Send billing support the invoice reference.
+			</p>
 		</div>
 	{:else if result && 'quote' in result && result.quote && result.purchase && result.key}
 		{@const p = result.purchase}
@@ -291,7 +316,14 @@
 				<dt>Credit to add</dt><dd><Money amount={q.grant} /></dd>
 				<dt>Credit to remove</dt><dd><Money amount={q.reclaim} /></dd>
 			</dl>
-			<p>Credit and seats change only after confirmation. No real money moves.</p>
+			<p>
+				{#if p.kind === 'remove_seats'}
+					Credit and seats change only after confirmation.
+				{:else}
+					Confirming creates an unpaid invoice for {usd(q.due)}. {@render accepted(p, q.grant)}
+				{/if}
+				No real money moves.
+			</p>
 			{#if p.kind === 'subscribe'}<p>You pay for the greater of active members and reserved seats.</p>{/if}
 			{@render checkout(p, q.due, q.offset, q.grant, q.reclaim, result.key, result.revision, 'Confirm test checkout', result.beside, result.seal)}
 			{@render refresh('Back to billing')}
@@ -328,12 +360,13 @@
 	</div>
 
 	<h2 id="invoices">Invoices</h2>
-	{#if planOrders.length}
+	{#if planOrders.length && !b.review}
 		<p data-testid="late">
-			This page cannot tell whether it is too late to pay an open invoice for a plan or seats.
-			A payment that comes too late gives no plan, seats or credit, and all spending stops for a review.
-			So do not pay such an invoice after it has waited, and never pay it twice.
-			It shows a failed payment once the payment processor confirms that it can no longer be paid.
+			This page cannot tell whether billing still accepts the payment of an open invoice for a plan or seats. It can come too late.
+			A payment in time can be lost too, if the account changed after the order, for example because the team used or holds credit.
+			Billing then gives no plan, seats or credit for it, and all spending stops for a review.
+			So pay a new order at once. Do not pay one that has waited unless you know that billing still accepts it, and never pay an order twice.
+			An invoice shows a failed payment once the payment processor confirms that it can no longer be paid.
 		</p>
 	{/if}
 	{#if b.invoices.length}
