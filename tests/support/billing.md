@@ -70,9 +70,19 @@ Core still takes a late payment for a top-up whose payment failed, and then adds
 failed top-up is named before another one, and the page says why. Core does not fulfill another kind of
 order after a failed payment, so those are not named. Neither are reloads, renewals and refunded orders.
 
-What became of a checkout is news too, and any reading can be one that nobody sees. So the reading
-that settles a checkout moves it to a third cookie, `gannet_settled_`, the account and the reference.
-Every page shows it until the owner sends a form from a page that shows it. If there are several, a
+Core takes the payment for a plan or for seats only for a limited time after the order, and never says
+when that time ends. A payment that comes later gives no plan, seats or credit. It puts the account under
+review, which stops all spending, and only a full refund ends that review. So the page says that it cannot
+tell whether it is too late to pay such an invoice. It does not work out a limit from the time of an order or
+from its own clock. A payment for a top-up has no such limit. The page says separately what Core's two times
+show. From the end of the paid term until a paid renewal or the end of the plan, new spending is stopped
+and Core takes no plan change, so the page offers only a top-up and says that it does not start spending.
+[The tests of this text](../billing-late.test.ts) read the page of both builds.
+
+What became of a checkout is news too, and any reading can be one that nobody sees. So the answer or the
+reading that settles a checkout moves it to a third cookie, `gannet_settled_`, the account and the reference.
+Every page shows it until the owner sends a form from a page that shows it, also a page that cannot read
+billing. An order that waits for payment is named with its amount instead. If there are several, a
 recorded checkout comes first. The page says when it finds a checkout cookie that it cannot read, and
 leaves the cookie for a build that can.
 
@@ -142,8 +152,9 @@ team in memory. Stopping the runner discards it. Preview a top-up to see the pag
 first.
 
 The other browser examples use `billing=usd20` through `billing=usd2000`,
-`declines`, `declined`, `history`, `settlement`, `refunded` and `review`. `declined` has a top-up whose payment
-failed. `history` has 300 more orders. The two top-up previews use $200 and $10,000.
+`declines`, `declined`, `history`, `settlement`, `refunded`, `review`, `lapsed`, `unused` and `unread`. `declined`
+has a top-up whose payment failed. `history` has 300 more orders. `lapsed` has an unpaid renewal, `unused` a
+payment that came too late, and `unread` cannot be read after a checkout. The two top-up previews use $200 and $10,000.
 These fixtures reproduce the approved CommerceProof examples for display.
 They make no processor or service calls. Keep the paired gateway, owner session,
 signed processor events and deployed reconciliation open until verified together.

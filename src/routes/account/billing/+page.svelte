@@ -3,7 +3,7 @@
 	import Money from '#lib/Money.svelte';
 	import Scroll from '#lib/Scroll.svelte';
 	import Unreadable from '#lib/Unreadable.svelte';
-	import { invoiceKind, invoiceState, type Attempt, type Order, type Purchase } from '#lib/billing.ts';
+	import { forPlan, invoiceKind, invoiceState, type Attempt, type Order, type Purchase } from '#lib/billing.ts';
 	import { sameAmount } from '#lib/computer-fee.ts';
 	import { usd, type TierId } from '#lib/contract.ts';
 	import { time } from '#lib/format.ts';
@@ -13,13 +13,17 @@
 	const plans = $derived(data.state === 'owner' ? data.plans : []);
 	const price = (tier: TierId) => usd(plans.find((p) => p.id === tier)!.seat_price);
 	const result = $derived(form && 'account' in form && form.account === data.account.id && form.by === data.user.id ? form : null);
-	const renews = $derived(data.state === 'owner' && data.billing.tier !== null && !data.billing.cancel_at_end);
+	// Both times come from billing. From the end of the paid term, it stops new spending and takes no plan change until a renewal is paid or the plan ends.
+	const ended = $derived(data.state === 'owner' && data.billing.renew_at_ms !== null && data.billing.as_of_ms >= data.billing.renew_at_ms);
+	const renews = $derived(data.state === 'owner' && data.billing.tier !== null && !data.billing.cancel_at_end && !ended);
+	const planOrders = $derived(data.state === 'owner' ? data.billing.invoices.filter((i) => i.state === 'pending' && forPlan(i)) : []);
 	const stops = $derived([
-		data.state === 'owner' && data.billing.reload.enabled && 'turn off auto-reload', renews && 'cancel at renewal'
+		data.state === 'owner' && data.billing.reload.enabled && 'turn off auto-reload', renews && !planOrders.length && 'cancel at renewal'
 	].filter(Boolean).join(' or '));
+	const settled = $derived((data.state === 'owner' || data.state === 'unavailable') && data.settled || null);
 	// The checkout that this page answers for. No other notice repeats it.
 	const recorded = $derived(data.state === 'owner' && !data.retry && !data.billing.review && result && 'accepted' in result && result.accepted === 'checkout' ? result.key : null);
-	const unpaid = $derived(data.state === 'owner' ? data.unpaid.filter(({ key }) => key !== recorded && key !== data.settled?.key) : []);
+	const unpaid = $derived(data.state === 'owner' && !(result && 'quote' in result) ? data.unpaid.filter(({ key }) => key !== recorded) : []);
 	// What the account says about a checkout that this page did not pass on.
 	const asked = $derived.by(() => {
 		if (!result || !('asked' in result) || !('reference' in result) || typeof result.asked !== 'number' || data.state !== 'owner') return null;
@@ -38,7 +42,7 @@
 	<input type="hidden" name="op" value={op} />
 	<input type="hidden" name="account" value={data.account.id} />
 	<input type="hidden" name="by" value={data.user.id} />
-	{#if data.state === 'owner' && data.settled}<input type="hidden" name="settled" value={data.settled.key} />{/if}
+	{#if settled}<input type="hidden" name="settled" value={settled.key} />{/if}
 	{#if key}
 		<input type="hidden" name="key" value={key} />
 		<input type="hidden" name="revision" value={revision} />
@@ -126,7 +130,7 @@
 				{:else if p.kind === 'topup'}
 					This creates an unpaid invoice for {usd(action.expected_due)}. The wallet gets {usd(action.expected_grant)} only after payment.
 				{:else}
-					This creates an unpaid invoice for {usd(action.expected_due)}. Your plan, seats and credit change only after payment.
+					This creates an unpaid invoice for {usd(action.expected_due)}. Your plan, seats and credit change only after a payment that comes in time.
 					You cannot change or cancel the plan until the payment processor confirms that this invoice is paid or can no longer be paid. Waiting alone does not end that.
 				{/if}
 				If billing already recorded this checkout, a retry changes nothing.
@@ -151,6 +155,20 @@
 		This browser has a checkout that this page cannot read, so it cannot say what became of it or send it again.
 		If billing recorded it, its invoice is on this page. Check the invoices before you buy it again.
 	</p>
+{/snippet}
+
+{#snippet outcome()}
+	{#if settled && settled.key !== recorded && !unpaid.some(({ key }) => key === settled.key)}
+		<p class="panel" data-testid="settled">
+			{#if settled.recorded}
+				Billing recorded checkout <code>{settled.key}</code>.
+				{data.state === 'owner' ? 'Its invoice below shows the payment status.' : 'This page cannot show its payment status now. Do not buy it again.'}
+			{:else}
+				Billing did not record checkout <code>{settled.key}</code> before the account changed, and can no longer take it.
+				It changed nothing.
+			{/if}
+		</p>
+	{/if}
 {/snippet}
 
 {#snippet updated(revision?: number)}
@@ -199,17 +217,22 @@
 		{@render waiting([data.retry, ...data.others].filter((attempt) => attempt !== null), data.unverified)}
 	{/if}
 	{#if data.unreadable}{@render unreadable()}{/if}
-	{#if data.settled && data.settled.key !== recorded}
-		<p class="panel" data-testid="settled">
-			{#if data.settled.recorded}
-				Billing recorded checkout <code>{data.settled.key}</code>. Its invoice below shows the payment status.
-			{:else}
-				Billing did not record checkout <code>{data.settled.key}</code> before the account changed, and can no longer take it.
-				It changed nothing.
-			{/if}
-		</p>
+	{@render outcome()}
+	{#if ended && !b.review}
+		{@const renewal = b.invoices.find((i) => i.kind === 'renew' && i.state === 'pending')}
+		<section class="panel alert" aria-labelledby="ended" data-testid="ended">
+			<h2 id="ended">Spending is stopped</h2>
+			<p>
+				The paid term of this plan ended on {time(b.renew_at_ms!)}.
+				{#if renewal}Renewal invoice <code>{renewal.key}</code> awaits payment.{:else}Billing has not recorded yet what follows it.{/if}
+			</p>
+			<p>
+				New spending starts again when billing records a payment for the next term in time, or the end of the plan.
+				A top-up adds credit to the wallet but does not start spending again.
+			</p>
+		</section>
 	{/if}
-	{#if unpaid.length && !(result && 'quote' in result)}
+	{#if unpaid.length}
 		<section class="panel" aria-labelledby="unpaid" data-testid="unpaid">
 			<h2 id="unpaid">{unpaid.length === 1 ? 'An order waits' : 'Orders wait'} for payment</h2>
 			<p>If you tried to buy this and saw no result, do not buy it again.</p>
@@ -222,6 +245,8 @@
 	{/if}
 	{#if b.review}
 		{@const disputed = b.invoices.filter((i) => i.disputed !== null)}
+		{@const unused = disputed.filter((i) => i.state === 'review' && [i.grant, i.refund].every((amount) => sameAmount(amount, '0.000000000000')))}
+		{@const others = disputed.length - unused.length}
 		<div role="alert" class="panel alert">
 			<h2>Billing is under review</h2>
 			<p>New spending is paused. Your credit stays on the account, and work in progress can still finish.</p>
@@ -234,11 +259,20 @@
 				{/each}
 				<dt>Spendable now</dt><dd><Money amount="0.000000000000" /></dd>
 			</dl>
-			<p>
-				The payment processor's records do not explain {disputed.length > 1 ? 'these payments' : 'this payment'} yet.
-				Send billing support the invoice reference and ask them to check the records again.
-				Spending resumes after the records settle the payment. Waiting alone does not end the review.
-			</p>
+			{#each unused as { key } (key)}
+				<p>
+					Billing recorded the payment of invoice <code>{key}</code>, but gave no plan, seats or credit for it.
+					A payment that comes too late is one reason. Do not pay again.
+				</p>
+			{/each}
+			{#if unused.length}<p>Billing ends such a review only after a full refund. This page cannot start or promise one.</p>{/if}
+			{#if others || !unused.length}
+				<p>
+					The payment processor's records do not explain {unused.length ? 'the other payments' : others > 1 ? 'these payments' : 'this payment'} yet.
+					Spending stays stopped until they do. Another check of the records may not settle that.
+				</p>
+			{/if}
+			<p>Send billing support the invoice reference. Waiting alone does not end the review.</p>
 		</div>
 	{:else if result && 'quote' in result && result.quote && result.purchase && result.key}
 		{@const p = result.purchase}
@@ -285,15 +319,23 @@
 				<dt>Members</dt><dd>{b.members}</dd>
 				<dt>Paid bursts</dt><dd>{b.burst_enabled ? 'On' : 'Off'}</dd>
 				{#if b.renew_at_ms !== null}
-					<dt>{b.cancel_at_end ? 'Ends' : 'Renews'}</dt><dd>{time(b.renew_at_ms)}</dd>
+					<dt>{ended ? 'Term ended' : b.cancel_at_end ? 'Ends' : 'Renews'}</dt><dd>{time(b.renew_at_ms)}</dd>
 				{/if}
 			</dl>
 			{#if b.downgrade}<p>Next plan {price(b.downgrade)} per seat.</p>{/if}
-			{#if !b.review && (b.cancel_at_end || !b.tier)}<p>Wallet credit stays available at single Starter limits.</p>{/if}
+			{#if !b.review && !ended && (b.cancel_at_end || !b.tier)}<p>Wallet credit stays available at single Starter limits.</p>{/if}
 		</section>
 	</div>
 
 	<h2 id="invoices">Invoices</h2>
+	{#if planOrders.length}
+		<p data-testid="late">
+			This page cannot tell whether it is too late to pay an open invoice for a plan or seats.
+			A payment that comes too late gives no plan, seats or credit, and all spending stops for a review.
+			So do not pay such an invoice after it has waited, and never pay it twice.
+			It shows a failed payment once the payment processor confirms that it can no longer be paid.
+		</p>
+	{/if}
 	{#if b.invoices.length}
 		<Scroll labelledby="invoices">
 			<table>
@@ -325,11 +367,11 @@
 	{@const buying = !b.review && !data.retry && !data.paused}
 	{#if data.paused}
 		<p class="panel" data-testid="paused">
-			New purchases and plan changes are paused. Open invoices can still be paid.{stops && ` You can still ${stops}.`}
+			New purchases and plan changes are paused.{stops && ` You can still ${stops}.`}
 		</p>
 	{/if}
-	{#if buying || renews}<h2>Plan and seats</h2>{/if}
-	{#if buying}
+	{#if (buying && !ended) || renews}<h2>Plan and seats</h2>{/if}
+	{#if buying && !ended}
 		<p>Resolve open holds before a plan change. New seats receive prorated credit. Remove only unused seats.</p>
 		{#if !b.tier}
 			<form method="POST">
@@ -372,7 +414,7 @@
 			<summary>Cancel subscription</summary>
 			<p>Monthly credit expires at renewal. Keep using the wallet at single Starter limits.</p>
 			<p>
-				Invoices stay, and open ones can still be paid.
+				This withdraws no invoice.
 				Billing refuses to cancel while credit is held or a plan invoice awaits payment.
 			</p>
 			<form method="POST">
@@ -383,7 +425,7 @@
 	{/if}
 	{#if buying}
 		<h2>Wallet top-up</h2>
-		<p>Check the bonus for this purchase before you confirm. Wallet funds carry over each month.</p>
+		<p>Check the bonus for this purchase before you confirm. Wallet funds carry over each month.{#if ended}&nbsp;They do not start spending again.{/if}</p>
 		<form method="POST">
 			{@render context('quote')}
 			<input type="hidden" name="kind" value="topup" />
@@ -424,6 +466,7 @@
 		{#if data.state === 'unavailable'}
 			{@render updated()}
 			<p role="alert" class="panel alert">Billing is unavailable. Refresh to check the latest balance and invoices.</p>
+			{@render outcome()}
 			{#if data.retry || data.unverified}{@render waiting([data.retry, ...(data.others ?? [])].filter((attempt) => attempt !== undefined), data.unverified)}{/if}
 			{#if data.unreadable}{@render unreadable()}{/if}
 		{:else if data.state === 'incomplete'}

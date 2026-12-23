@@ -275,9 +275,9 @@ export async function uncertain(cookies: Jar, account: string, by: string, secre
 		async stop(op: Stop['op'], revision: number) {
 			for (const o of open) if (o.attempt.revision === revision && !o.sent.includes(op)) await save({ ...o, sent: [...o.sent, op] });
 		},
-		// A reading said what became of this checkout. That stays in the browser until the owner sends a form from a page that shows it,
+		// An answer or a reading said what became of this checkout. That stays in the browser until the owner sends a form from a page that shows it,
 		// because any reading can be one that nobody sees.
-		settle({ attempt: { action: { key } }, names }: Saved, recorded: boolean) {
+		settle({ attempt: { action: { key } }, names }: Pick<Saved, 'attempt' | 'names'>, recorded: boolean) {
 			forget({ names });
 			settled.set(key, recorded);
 			cookies.set(result + key, new URLSearchParams({ by, recorded: recorded ? 'yes' : 'no' }).toString(), options);

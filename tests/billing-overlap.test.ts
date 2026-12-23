@@ -127,11 +127,16 @@ for (const [name, request] of Object.entries(earlier)) test(`a late answer to ${
 		assert.deepEqual([first.status, first.retry], [503, shown(b)], at);
 		if (arrives === 'while B is open') late.arrive();
 
-		// B is offered with and without a reading, and nothing else is bought meanwhile.
-		assert.deepEqual((await now(null, { reads: false })).page, unread(shown(b)), at);
+		// B is offered with and without a reading, and nothing else is bought meanwhile. A page without a reading can still say what became of A.
+		const offers = ({ page }: Awaited<ReturnType<typeof now>>) => {
+			const { settled = null, ...rest } = page as { settled?: unknown };
+			if (settled) assert.deepEqual(settled, a, at);
+			assert.deepEqual(rest, unread(shown(b)), at);
+		};
+		offers(await now(null, { reads: false }));
 		// The first tab may still offer A. Sending it again does not put it before B.
 		t.mock.timers.tick(1);
-		assert.deepEqual((await now(buy(1, 2), { fate: 'lost before Core', reads: false })).page, unread(shown(b)), at);
+		offers(await now(buy(1, 2), { fate: 'lost before Core', reads: false }));
 		const other = await now(buy(3, 3));
 		assert.deepEqual([other.status, other.sent, other.retry], [409, [], shown(b)], at);
 		const read = await now(null);

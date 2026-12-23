@@ -311,10 +311,10 @@ for (const { revision, invoiced, answer, refresh } of proofs) {
 			await post(first.cookies);
 			assert.deepEqual(await first.open(), answer === 200 ? null : original);
 
-			// The answer to an exact retry settles nothing by itself. The original stays until the account has been read.
+			// The answer to an exact retry is the whole account, so it proves as much as a reading. Any other answer leaves the original open.
 			await post(again.cookies);
 			assert.deepEqual(sent, [sent[0], sent[0]]);
-			assert.deepEqual(await again.open(), original);
+			assert.deepEqual(await again.open(), answer === 200 ? null : original);
 
 			const result = await load(page(reply, {}, 'owner', grant, again.cookies));
 			assert.equal(sent.length, 3);

@@ -26,7 +26,7 @@ export const load = async (event) => {
 		const unasked = ({ proven }: typeof saved.open[number]) => proven !== 'asked' && (proven || !paused);
 		const seal = async (list: typeof saved.open, orders: Order[]) =>
 			Object.fromEntries(await Promise.all(list.map(async ({ attempt }) => [attempt.action.key, await words.seal(attempt, orders)] as const)));
-		const damaged = saved.unreadable && { unreadable: true };
+		const damaged = saved.unreadable && { unreadable: true }, news = saved.news();
 		// Only checkouts of the last revision can still be taken, so only those are offered again.
 		const latest = saved.open.filter(({ attempt }) => attempt.revision === saved.open[0].attempt.revision), { retry: last, others, ...rest } = offer(latest);
 		// Nothing is shown from a reading that failed or contradicts an open checkout. Every checkout stays open then.
@@ -34,7 +34,7 @@ export const load = async (event) => {
 		const unavailable = {
 			// Another tab can settle the checkout while this page is open. Its retry is still the same checkout then.
 			state: 'unavailable' as const, ...(last && { retry: last, seals: await seal(latest.filter(({ proven }) => proven === 'asked'), []) }), ...(others.length && { others }), ...rest,
-			...(last && saved.open.some(unasked) && { unchecked: true }), ...damaged
+			...(last && saved.open.some(unasked) && { unchecked: true }), ...damaged, ...(news && { settled: news })
 		};
 		if (!account.core) return unavailable;
 		try {
@@ -127,6 +127,8 @@ export const actions = {
 			}
 			if (!confirms(current, action, expected!, saved.open)) throw new Error();
 			if (stops(action)) await saved.stop(action.op, expected!);
+			// The next reading can fail, and a refresh drops this answer. The browser keeps what became of the checkout.
+			if (action.op === 'checkout') saved.settle({ attempt: { action, revision: expected! }, names: same?.names ?? [] }, true);
 			const accepted = { account: account.id, by: user.id, accepted: action.op, key: 'key' in action ? action.key : null };
 			return action.op === 'checkout' ? accepted : { ...accepted, revision: current.revision };
 		} catch {

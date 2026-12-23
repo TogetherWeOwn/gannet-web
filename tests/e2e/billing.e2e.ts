@@ -51,6 +51,50 @@ test('a $95 upgrade still awaits payment after reload. The $5 monthly balance is
 	await expect(row).toContainText('Awaiting payment');
 	await expect(row.locator('data')).toHaveText(['$95.00', '$0.00', '$0.00']);
 	await expect(page.getByTestId('billing').locator('data').first()).toHaveText('$5.00');
+	await expect(page.getByTestId('late')).toContainText('cannot tell whether it is too late to pay');
+});
+
+test('a confirmed checkout keeps its reference while billing cannot be read', async ({ page }) => {
+	await owner(page);
+	await page.goto(path + 'unread');
+	await page.getByRole('button', { name: 'Preview upgrade' }).click();
+	const key = await page.getByRole('region', { name: 'Review upgrade' }).locator('input[name=key]').inputValue();
+	await page.getByRole('button', { name: 'Confirm test checkout' }).click();
+	const settled = page.getByTestId('settled');
+	for (let n = 0; n < 2; n++) {
+		await expect(page.getByRole('alert')).toContainText('Billing is unavailable');
+		await expect(settled).toContainText(`Billing recorded checkout ${key}. This page cannot show its payment status now. Do not buy it again.`);
+		await expect(offers(page)).toHaveCount(0);
+		await page.goto(path + 'unread');
+	}
+	const axe = await new AxeBuilder({ page }).withTags(['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa', 'wcag22aa']).analyze();
+	expect(axe.violations).toEqual([]);
+	expect(await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth)).toBeLessThanOrEqual(0);
+	await page.goto(path + 'upgrade');
+	await expect(page.getByTestId('unpaid')).toContainText(`Upgrade, $95.00. Reference ${key}`);
+	await expect(page.getByRole('row').filter({ hasText: key })).toHaveCount(1);
+});
+
+test('an unpaid renewal and a payment that bought nothing say what stopped, and offer nothing that cannot work', async ({ page }) => {
+	await owner(page);
+	await page.goto(path + 'lapsed');
+	const ended = page.getByRole('region', { name: 'Spending is stopped' });
+	await expect(ended).toContainText('Renewal invoice renewal awaits payment.');
+	await expect(page.getByTestId('late')).toBeVisible();
+	await expect(offers(page)).toHaveText(['Preview top-up']);
+	await page.getByLabel('Top-up in USD').fill('200');
+	await page.getByRole('button', { name: 'Preview top-up' }).click();
+	await expect(page.getByTestId('quote')).toBeVisible();
+	await expect(ended).toContainText('A top-up adds credit to the wallet but does not start spending again.');
+	for (const name of ['lapsed', 'unused']) {
+		await page.goto(path + name);
+		const axe = await new AxeBuilder({ page }).withTags(['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa', 'wcag22aa']).analyze();
+		expect(axe.violations).toEqual([]);
+		expect(await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth)).toBeLessThanOrEqual(0);
+	}
+	await expect(page.getByRole('alert')).toContainText('Billing recorded the payment of invoice seat, but gave no plan, seats or credit for it.');
+	await expect(page.getByRole('alert')).toContainText('only after a full refund. This page cannot start or promise one.');
+	await expect(page.getByTestId('review').locator('dd')).toHaveText(['$10.00', '$0.00']);
 });
 
 test('an order that waits for payment is named before another purchase, also when its page was seen', async ({ page }) => {
