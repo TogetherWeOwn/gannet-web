@@ -30,8 +30,9 @@ Turning off auto-reload and canceling at renewal do not wait for that. They buy 
 Each one goes to Core with its own key and the revision of the page, and Core decides.
 It always turns auto-reload off. It refuses to cancel while credit is held or a plan
 invoice awaits payment. It refuses both if the account has changed since the page was read.
-Neither withdraws the checkout. If Core recorded it, the invoice stays and can be paid. If
-not, the new revision means that Core can no longer take it, and the next reading says so.
+Neither withdraws the checkout. If Core recorded it, the invoice stays, and a payment of it
+changes the account only if Core accepts that payment. If Core did not record it, the new
+revision means that Core can no longer take it, and the next reading says so.
 Web reports such a change only if Core's answer shows it at a later revision and fits the
 open checkout. Any other answer is unknown, and the checkout stays open.
 
