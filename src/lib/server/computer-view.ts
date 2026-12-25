@@ -87,7 +87,7 @@ export const opened = ({ receipts }: Pick<History, 'receipts'>) => receipts[0].s
 // Core's account writer keeps these facts true together, in the part of the account a member can
 // see too. One valid record proves nothing in a view where another contradicts it. Returns whether one
 // timeline fits them all.
-function requireAgreement(facts: Facts) {
+export function requireAgreement(facts: Facts) {
 	const { complete, as_of, active, retry_at, runs, storage, snapshots } = facts;
 	requireValid(runs.filter(r => r.state === 'running' || r.state === 'pending').length <= active);
 	requireValid(retry_at === null || (as_of < retry_at && retry_at <= as_of + DAY));
@@ -128,7 +128,7 @@ type Records = Omit<Facts, 'active' | 'retry_at'>;
 
 // The work that one check may do. spend() is the only way to count work, and it ends the task that goes past its limit.
 // So a loop can't count its work and still run on.
-function allowance(most: number) {
+export function allowance(most = MOST_STEPS) {
 	const out = new Error('Out of work');
 	let steps = 0, limit = most;
 	return {
@@ -147,7 +147,8 @@ function allowance(most: number) {
 				limit = before;
 			}
 		},
-		left: () => steps <= most
+		left: () => steps <= most,
+		spent: () => steps
 	};
 }
 
@@ -157,8 +158,7 @@ const latestOf = (...times: number[]) => times.reduce((a, b) => (a > b ? a : b))
 // must fit all of them, whichever row they are in, and every paid day that a member can't see. Only a
 // whole history that fits proves that. Returns true for one, false when none can fit, and nothing when the
 // search runs out first.
-export function fitsTimeline(facts: Records, use?: Used) {
-	const work = allowance(MOST_STEPS);
+export function fitsTimeline(facts: Records, use?: Used, work = allowance()) {
 	return work.allow(MOST_STEPS, () => timeline(work, facts, use));
 }
 
