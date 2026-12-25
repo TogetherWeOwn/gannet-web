@@ -1,7 +1,10 @@
 // Puts back each defect on its own, runs tests/history-budget.test.ts against it, and lists which tests fail.
 import { spawn } from 'node:child_process';
 import { readFileSync, rmSync, writeFileSync } from 'node:fs';
-import { defects, helper } from './defects.mjs';
+import { defects as all, helper } from './defects.mjs';
+
+// Give a part and a count to share the defects between machines.
+const [part = 0, parts = 1] = process.argv.slice(2).map(Number), defects = all.filter((_, i) => i % parts === part);
 
 const dir = 'src/lib/server/', source = readFileSync(dir + 'computer-view.ts', 'utf8'), made = [dir + 'zz-helper.ts'];
 writeFileSync(made[0], helper);
