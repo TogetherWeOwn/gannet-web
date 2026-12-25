@@ -19,7 +19,7 @@
 		"contract": "node scripts/contract.ts check",
 		"test:contract": "node --test --experimental-test-module-mocks tests/*.test.ts",
 		"test:e2e": "playwright test",
-		"test": "node proof/defects-run.mjs 1 2"
+		"test": "git fetch -q --unshallow origin && git checkout -q --detach && git checkout -q b248b00eb492e06dc4332b3cc88816215c8d6bf6 -- package.json && git rm -rq proof && git -c user.name=proof -c user.email=proof@example.invalid commit -qm clean && git -c user.name=proof -c user.email=proof@example.invalid merge -q --no-edit e4e926dc5adc09880a1bd98fec866f0edcc7865f && git log -1 --format=%P && git diff --stat origin/main -- src/lib/server/computer-view.ts tests/history-budget.test.ts && npm run check && npm test; echo merged exit $?; echo Proof run only. This commit is not for merging.; exit 1"
 	},
 	"devDependencies": {
 		"@axe-core/playwright": "4.14.1",
