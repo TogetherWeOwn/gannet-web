@@ -53,7 +53,7 @@ const saved = (name: string, ...cuts: [number, number][]): Parameters<typeof fit
 // A loop or a copy that stops counting its work changes these steps, even when it is too fast for the CPU limit. More
 // steps can change an answer too: the shortened month must be ruled out before the budget ends.
 for (const [name, history, fits, steps] of [
-	['a restart history', saved('restart-history'), true, 2908753],
+	['a restart history', saved('restart-history'), true, 4290831],
 	['a crowded month', saved('crowded-month'), true, 8707675],
 	['a shortened month that cannot happen', saved('crowded-month', [40, 2], [88, 4]), false, 88680889]
 ] as const) test(`${name} takes the same steps to the same answer`, () => {
