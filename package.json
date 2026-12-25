@@ -19,7 +19,7 @@
 		"contract": "node scripts/contract.ts check",
 		"test:contract": "node --test --experimental-test-module-mocks tests/*.test.ts",
 		"test:e2e": "playwright test",
-		"test": "node proof/defects-run.mjs 0 2"
+		"test": "node proof/defects-run.mjs 1 2"
 	},
 	"devDependencies": {
 		"@axe-core/playwright": "4.14.1",
