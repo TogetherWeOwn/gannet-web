@@ -2,6 +2,7 @@ import { openapi } from '@gannet/contract';
 import { coveredStartFee, sameAmount, verifyComputerFees } from '../computer-fee.ts';
 import { createClient, headline, type Amount, type MachineSize } from '../contract.ts';
 import { MACHINE_SIZE } from '../format.ts';
+import { allowance, type Allowance, type Box, type Counted, type CountedNumbers, type Plan, type WorkMeter } from './work-budget.ts';
 
 const amountPattern = new RegExp((openapi.components.schemas.Amount as { pattern: string }).pattern);
 
@@ -66,7 +67,10 @@ const MOST_STEPS = 240000000;
 const MOST_CELLS = 4000000;
 const MOST_BOX = 100000;
 
-const distinct = (values: unknown[]) => new Set(values).size === values.length;
+const distinct = (values: Counted<unknown>) => {
+	const seen = new Set<unknown>();
+	return values.every(value => !seen.has(value) && (seen.add(value), true));
+};
 
 type History = { id: string; size: MachineSize; receipts: { sequence: number; status: string }[] };
 type Facts = {
@@ -84,11 +88,32 @@ type Facts = {
 
 export const opened = ({ receipts }: Pick<History, 'receipts'>) => receipts[0].sequence;
 
+// What a command adds about one receipt: a time it came before, or the snapshot it used.
+export type Use = { before?: number; snapshot?: string };
+type Used = Use & { sequence: number };
+type Records = Omit<Facts, 'active' | 'retry_at'>;
+type MeteredRecords = {
+	complete: boolean;
+	as_of: number;
+	runs: Counted<Facts['runs'][number]>;
+	storage: Counted<Facts['storage'][number]>;
+	snapshots: Counted<Facts['snapshots'][number]>;
+};
+type MeteredFacts = MeteredRecords & { active: number; retry_at: number | null };
+
+const meterRecords = (work: Allowance, { complete, as_of, runs, storage, snapshots }: Records): MeteredRecords => ({
+	complete, as_of, runs: work.list(runs), storage: work.list(storage), snapshots: work.list(snapshots)
+});
+
 // Core's account writer keeps these facts true together, in the part of the account a member can
 // see too. One valid record proves nothing in a view where another contradicts it. Returns whether one
 // timeline fits them all.
-function requireAgreement(facts: Facts) {
-	const { complete, as_of, active, retry_at, runs, storage, snapshots } = facts;
+export function requireAgreement(facts: Facts, meter?: WorkMeter) {
+	const work = allowance(MOST_STEPS, meter);
+	return work.allow(MOST_STEPS, () => agreement(work, { ...meterRecords(work, facts), active: facts.active, retry_at: facts.retry_at }));
+}
+
+function agreement(work: Allowance, { complete, as_of, active, retry_at, runs, storage, snapshots }: MeteredFacts) {
 	requireValid(runs.filter(r => r.state === 'running' || r.state === 'pending').length <= active);
 	requireValid(retry_at === null || (as_of < retry_at && retry_at <= as_of + DAY));
 	for (const { state, start, stop, expires } of runs) {
@@ -100,8 +125,15 @@ function requireAgreement(facts: Facts) {
 	}
 
 	requireValid(distinct(snapshots.map(s => s.id)) && distinct(snapshots.map(s => s.name)));
-	const sizes = new Map(snapshots.map(s => [s.id, s.size]));
-	const days = new Map(storage.map(d => [d.id, d]));
+	const sizes = new Map<string, MachineSize>();
+	for (const s of snapshots) sizes.set(s.id, s.size);
+	const days = new Map<string, Facts['storage'][number]>();
+	const named = new Set<string>();
+	for (const d of storage) {
+		days.set(d.id, d);
+		named.add(d.id);
+		named.add(d.snapshot);
+	}
 	for (const day of storage) {
 		requireValid((sizes.get(day.snapshot) ?? day.size) === day.size);
 		sizes.set(day.snapshot, day.size);
@@ -110,45 +142,15 @@ function requireAgreement(facts: Facts) {
 		requireValid(!first || first.snapshot === first.id);
 	}
 	requireValid(!runs.some(r => sizes.has(r.id)));
-	const named = new Set(storage.flatMap(d => [d.id, d.snapshot]));
-	const started = new Set(runs.filter(r => r.start !== null).map(r => r.size));
+	const started = new Set<MachineSize>();
+	for (const r of runs) if (r.start !== null) started.add(r.size);
 	for (const { id, size, paid, expires } of snapshots) {
 		// Whoever sees a paid snapshot bought its first day or is an owner.
 		if (paid) requireValid(as_of < expires && days.get(id)?.snapshot === id);
 		else requireValid(!named.has(id));
 		requireValid(!complete || started.has(size));
 	}
-	return fitsTimeline(facts);
-}
-
-// What a command adds about one receipt: a time it came before, or the snapshot it used.
-export type Use = { before?: number; snapshot?: string };
-type Used = Use & { sequence: number };
-type Records = Omit<Facts, 'active' | 'retry_at'>;
-
-// The work that one check may do. spend() is the only way to count work, and it ends the task that goes past its limit.
-// So a loop can't count its work and still run on.
-function allowance(most: number) {
-	const out = new Error('Out of work');
-	let steps = 0, limit = most;
-	return {
-		spend(work: number) {
-			if ((steps += work) > limit) throw out;
-		},
-		// Gives a task at most this much more work. A task that runs out returns nothing, because it proves nothing.
-		allow<T>(work: number, task: () => T): T | undefined {
-			const before = limit;
-			if (steps + work < limit) limit = steps + work;
-			try {
-				return task();
-			} catch (error) {
-				if (error !== out) throw error;
-			} finally {
-				limit = before;
-			}
-		},
-		left: () => steps <= most
-	};
+	return timeline(work, { complete, as_of, runs, storage, snapshots });
 }
 
 const latestOf = (...times: number[]) => times.reduce((a, b) => (a > b ? a : b));
@@ -157,43 +159,54 @@ const latestOf = (...times: number[]) => times.reduce((a, b) => (a > b ? a : b))
 // must fit all of them, whichever row they are in, and every paid day that a member can't see. Only a
 // whole history that fits proves that. Returns true for one, false when none can fit, and nothing when the
 // search runs out first.
-export function fitsTimeline(facts: Records, use?: Used) {
-	const work = allowance(MOST_STEPS);
-	return work.allow(MOST_STEPS, () => timeline(work, facts, use));
+export function fitsTimeline(facts: Records, use?: Used, meter?: WorkMeter) {
+	const work = allowance(MOST_STEPS, meter);
+	return work.allow(MOST_STEPS, () => timeline(work, meterRecords(work, facts), use));
 }
 
-function timeline({ spend, allow, left }: ReturnType<typeof allowance>, { complete, as_of, runs, storage, snapshots }: Records, use?: Used) {
+function timeline(work: Allowance, { complete, as_of, runs, storage, snapshots }: MeteredRecords, use?: Used) {
 	// Core charges a paid day in one step. It also refuses a job, or reports its start missing, as it opens it.
-	if (![...storage, ...runs.filter(r => r.start === null)].every(r => r.receipts[1]?.sequence === opened(r) + 1)) return false;
+	if (!storage.every(r => r.receipts[1]?.sequence === opened(r) + 1)) return false;
+	if (!runs.every(r => r.start !== null || r.receipts[1]?.sequence === opened(r) + 1)) return false;
 	const anytime = { opens: '', snapshot: '', earliest: 0, latest: as_of, commanded: false, lastCommand: as_of, notes: '', answers: '', later: 0 };
-	const events = [
-		...storage.flatMap(({ id, snapshot, receipts }) => receipts.map(({ sequence }, i) => ({
-			...anytime, sequence, ...(i === 0 && { opens: id, snapshot, commanded: true })
-		}))),
-		...runs.flatMap(({ id, start, stop, expires, began = start, receipts }) => receipts.map(({ sequence, status }, i) => ({
-			...anytime, sequence,
-			// A job starts as it opens. Without a start, its time limit bounds when it opened.
-			...(i === 0 && { opens: id, commanded: true, earliest: began ?? expires - LONGEST_JOB, latest: began ?? expires - 1 }),
-			// Core ends an overdue job before it obeys any command.
-			...(i === 1 && { lastCommand: expires - 1 }),
-			// Only a command or a lost stop ends a job early. Core settles the one at once and notes the other by then.
-			...(i === 1 && stop !== null && stop < expires && { latest: stop, commanded: status === 'settled' }),
-			...(status === 'settled' && stop !== null && { earliest: stop }),
-			// Core reports a start as missing only if it can't answer within that second.
-			...(i === 2 && status === 'released' && { later: 1 }),
-			...(status === 'pending' ? { notes: id } : receipts[i - 1]?.status === 'pending' && { answers: id })
-		}))),
-		// The reply comes after everything.
-		{ ...anytime, sequence: Infinity }
-	].sort((a, b) => a.sequence - b.sequence);
+	const built = work.mutable<typeof anytime & { sequence: number }>();
+	for (const { id, snapshot, receipts } of storage) {
+		for (let i = 0; i < receipts.length; i++) {
+			built.push({ ...anytime, sequence: receipts[i].sequence, ...(i === 0 && { opens: id, snapshot, commanded: true }) });
+		}
+	}
+	for (const { id, start, stop, expires, began = start, receipts } of runs) {
+		for (let i = 0; i < receipts.length; i++) {
+			const { sequence, status } = receipts[i];
+			built.push({
+				...anytime, sequence,
+				// A job starts as it opens. Without a start, its time limit bounds when it opened.
+				...(i === 0 && { opens: id, commanded: true, earliest: began ?? expires - LONGEST_JOB, latest: began ?? expires - 1 }),
+				// Core ends an overdue job before it obeys any command.
+				...(i === 1 && { lastCommand: expires - 1 }),
+				// Only a command or a lost stop ends a job early. Core settles the one at once and notes the other by then.
+				...(i === 1 && stop !== null && stop < expires && { latest: stop, commanded: status === 'settled' }),
+				...(status === 'settled' && stop !== null && { earliest: stop }),
+				// Core reports a start as missing only if it can't answer within that second.
+				...(i === 2 && status === 'released' && { later: 1 }),
+				...(status === 'pending' ? { notes: id } : receipts[i - 1]?.status === 'pending' && { answers: id })
+			});
+		}
+	}
+	// The reply comes after everything.
+	built.push({ ...anytime, sequence: Infinity });
+	built.sort((a, b) => a.sequence - b.sequence);
+	const events = built.seal();
 	if (!distinct(events.map(e => e.sequence))) return false;
 
 	// Core numbers the two receipts of a paid day together, and sells none while a job awaits reconciliation.
 	// So this many days that a member can't see fit in front of each event.
 	const waiting = new Set<string>();
 	const room: number[] = [];
-	for (const [i, { sequence, opens, notes, answers }] of events.entries()) {
-		const free = sequence - (events[i - 1]?.sequence ?? 0) - 1;
+	let prevSequence = 0;
+	for (const { sequence, opens, notes, answers } of events) {
+		const free = sequence - prevSequence - 1;
+		prevSequence = sequence;
 		room.push(complete || waiting.size ? 0 : free === Infinity ? free : (free - free % 2) / 2);
 		// Nothing new is admitted then either.
 		if (opens && waiting.size) return false;
@@ -203,95 +216,123 @@ function timeline({ spend, allow, left }: ReturnType<typeof allowance>, { comple
 
 	// Core takes no command after the first job still open here has run out. That holds for a visible command, an
 	// unseen day, and the moment Core noted a missing answer, because it ends every overdue job then too.
-	const obeys = events.map(e => e.lastCommand);
-	for (let i = events.length - 2; i >= 0; i--) if (obeys[i + 1] < obeys[i]) obeys[i] = obeys[i + 1];
+	const obeys: number[] = [];
+	for (const e of events) obeys.push(e.lastCommand);
+	let rev = obeys.length;
+	for (const _e of events.reversed()) if (--rev + 1 < obeys.length && obeys[rev + 1] < obeys[rev]) obeys[rev] = obeys[rev + 1];
 	const noted = new Map<string, number>();
-	for (const [i, { notes }] of events.entries()) if (notes && !noted.has(notes)) noted.set(notes, i);
-	const asked = events.map(e => noted.get(e.answers) ?? -1);
-
-	const latest = events.map(e => e.latest);
-	const limit = (event: number, time: number) => { if (time < latest[event]) latest[event] = time; };
-	for (const [i, { commanded }] of events.entries()) {
-		if (commanded) limit(i, obeys[i + 1]);
-		if (asked[i] >= 0) limit(asked[i], obeys[i + 1]);
+	let eventIndex = 0;
+	for (const { notes } of events) {
+		if (notes && !noted.has(notes)) noted.set(notes, eventIndex);
+		eventIndex++;
 	}
-	const used = events.findIndex(e => e.sequence === use?.sequence);
+	const asked: number[] = [];
+	for (const e of events) asked.push(noted.get(e.answers) ?? -1);
+
+	const latest: number[] = [];
+	for (const e of events) latest.push(e.latest);
+	const limit = (event: number, time: number) => { if (time < latest[event]) latest[event] = time; };
+	eventIndex = 0;
+	for (const { commanded } of events) {
+		if (commanded) limit(eventIndex, obeys[eventIndex + 1]);
+		if (asked[eventIndex] >= 0) limit(asked[eventIndex], obeys[eventIndex + 1]);
+		eventIndex++;
+	}
+	const used = use ? events.findIndex(e => e.sequence === use.sequence) : -1;
 	if (use?.before !== undefined) limit(used, use.before - 1);
 
 	// Core pays a snapshot for one day from its purchase. A renewal adds a day, only during the last paid one.
 	// Snapshots go in ledger order, so the order of the rows can't change the search.
-	const ids = [...new Set(storage.toSorted((a, b) => opened(a) - opened(b)).map(d => d.snapshot))];
-	const ends = new Map(snapshots.map(s => [s.id, s.expires]));
-	const firsts = new Map(storage.map(d => [d.id, d]));
+	const idSet = new Set<string>();
+	for (const d of storage.sorted((a, b) => opened(a) - opened(b))) idSet.add(d.snapshot);
+	const ids = work.list([...idSet]);
+	const ends = new Map<string, number>();
+	for (const s of snapshots) ends.set(s.id, s.expires);
+	const firsts = new Map<string, History>();
+	for (const d of storage) firsts.set(d.id, d);
 	const opens = new Map<string, number>();
-	const owned = new Map(ids.map(id => [id, [] as number[]]));
-	for (const [i, e] of events.entries()) {
-		if (!opens.has(e.opens)) opens.set(e.opens, i);
-		owned.get(e.snapshot)?.push(i);
+	const ownedRaw = new Map<string, number[]>();
+	for (const id of ids) ownedRaw.set(id, []);
+	eventIndex = 0;
+	for (const e of events) {
+		if (!opens.has(e.opens)) opens.set(e.opens, eventIndex);
+		ownedRaw.get(e.snapshot)?.push(eventIndex);
+		eventIndex++;
 	}
-	// Unseen days can only be in the gaps with room.
-	const gaps = [...room.keys()].filter(gap => room[gap] > 0);
-	// How many of these ascending numbers are less than the value.
-	const below = (sorted: number[], value: number) => {
-		let low = 0, high = sorted.length;
-		while (low < high) {
-			const middle = (low + high) >> 1;
-			if (sorted[middle] < value) low = middle + 1;
-			else high = middle;
-		}
-		return low;
-	};
+	const owned = new Map<string, CountedNumbers>();
+	for (const id of ids) owned.set(id, work.numbers(ownedRaw.get(id)!));
+	const gapIndices: number[] = [];
+	eventIndex = 0;
+	for (const _e of events) {
+		if (room[eventIndex] > 0) gapIndices.push(eventIndex);
+		eventIndex++;
+	}
+	const gaps = work.numbers(gapIndices);
 	// A snapshot can be bought until a day after the last job of its size that Core kept stopped. So for each size,
 	// keep that time for the jobs opened so far, in ledger order. A job that a later one took over no longer counts
 	// from then. Only a command names such a job, so there are few of them, and they are checked one by one.
 	const jobs = runs.filter(r => r.state !== 'refused');
-	const taken = jobs.filter(r => r.takenBy);
-	const sources = new Map<MachineSize, { at: number[]; until: number[] }>();
-	for (const r of jobs.filter(r => !r.takenBy).toSorted((a, b) => opened(a) - opened(b))) {
-		const { at, until } = sources.get(r.size) ?? sources.set(r.size, { at: [], until: [] }).get(r.size)!;
+	const taken = jobs.filter(r => Boolean(r.takenBy));
+	const sourceRaw = new Map<MachineSize, { at: number[]; until: number[] }>();
+	for (const r of jobs.filter(r => !r.takenBy).sorted((a, b) => opened(a) - opened(b))) {
+		const { at, until } = sourceRaw.get(r.size) ?? sourceRaw.set(r.size, { at: [], until: [] }).get(r.size)!;
 		until.push(latestOf(until[at.length - 1] ?? 0, (r.stop ?? as_of) + DAY));
 		at.push(opened(r));
 	}
+	const sources = new Map<MachineSize, { at: CountedNumbers; until: number[] }>();
+	for (const [k, { at, until }] of sourceRaw) sources.set(k, { at: work.numbers(at), until });
 	const boughtBy = (first: History) => {
-		const { at, until } = sources.get(first.size) ?? { at: [], until: [] };
+		const entry = sources.get(first.size);
 		const time = opened(first);
-		const still = taken.filter(r => r.size === first.size && opened(r) < time && r.takenBy! >= time);
-		return latestOf(until[below(at, time) - 1] ?? 0, ...still.map(r => (r.stop ?? as_of) + DAY));
+		let best = entry ? (entry.until[entry.at.below(time) - 1] ?? 0) : 0;
+		if (taken.length) {
+			for (const r of taken) {
+				if (r.size === first.size && opened(r) < time && r.takenBy! >= time) best = latestOf(best, (r.stop ?? as_of) + DAY);
+			}
+		}
+		return best;
 	};
-	// Every loop below spends its work, and every copy the cells it makes.
-	spend(2 * events.length);
 	const shapes = ids.map(id => {
 		const end = ends.get(id), bought = opens.get(id) ?? -1, days = owned.get(id)!;
 		const first = firsts.get(id);
 		// Someone bought it from a job that Core still kept. An owner sees that job.
 		if (complete && first) limit(bought, boughtBy(first) - 1);
-		// The last event that its paid time must reach, and the gaps before it where its unseen days can be.
-		const last = end !== undefined ? events.length - 1 : latestOf(days.findLast(e => e !== bought) ?? -1, use?.snapshot === id ? used : -1);
-		const gapsFrom = below(gaps, bought + 1);
-		return { end, bought, days, last, gapsFrom, gapsTo: latestOf(gapsFrom, below(gaps, last + 1)) };
+		let lastDay = -1;
+		for (const e of days) if (e !== bought) lastDay = e;
+		const last = end !== undefined ? events.length - 1 : latestOf(lastDay, use?.snapshot === id ? used : -1);
+		const gapsFrom = gaps.below(bought + 1);
+		return { end, bought, days, last, gapsFrom, gapsTo: latestOf(gapsFrom, gaps.below(last + 1)) };
 	});
 	// A box of the search below holds this many numbers. A view too big for one stays unproved. Count them before
 	// anything is built for each snapshot, because that grows the same way.
-	const cells = 2 * (events.length + ids.length) + 2 * shapes.reduce((sum, { gapsFrom, gapsTo }) => sum + gapsTo - gapsFrom + 1, 0);
+	let gapCells = 0;
+	for (const { gapsFrom, gapsTo } of shapes) gapCells += gapsTo - gapsFrom + 1;
+	const cells = 2 * (events.length + ids.length) + 2 * gapCells;
 	if (cells > MOST_BOX) return;
 	const lives = shapes.map(({ end, bought, days, last, gapsFrom, gapsTo }, i) => {
 		const open = gaps.slice(gapsFrom, gapsTo);
-		// Its count of unseen days changes only at those gaps, and its visible days only at its own events. So the
-		// events between two changes are one part, and the first and the last of them stand for the rest.
-		const at = (event: number) => ({
-			key: below(open, event + 1), shown: below(days, event), renews: event !== bought && days[below(days, event)] === event ? 1 : 0
-		});
-		const starts = [...new Set([0, ...days.flatMap(e => [e, e + 1]), ...open, last + 1])].filter(e => e < events.length).sort((a, b) => a - b);
-		const parts = starts.map((from, j) => ({ from, to: (starts[j + 1] ?? events.length) - 1, ...at(from) }));
-		spend(2 * parts.length);
-		return { end, bought, purchase: events.length + i, last, open, parts, at, spans: [] as { from: number; to: number; key: number; shown: number; longest: number }[] };
+		const openShown: number[] = [];
+		for (const gap of open) openShown.push(days.below(gap));
+		const at = (event: number) => {
+			const shown = days.below(event);
+			return {
+				key: open.below(event + 1), shown,
+				renews: event !== bought && shown < days.length && days.at(shown) === event ? 1 : 0
+			};
+		};
+		const marks = new Set<number>([0, last + 1]);
+		for (const e of days) { marks.add(e); marks.add(e + 1); }
+		for (const e of open) marks.add(e);
+		const starts = work.numbers([...marks].filter(e => e < events.length).sort((a, b) => a - b));
+		const parts = starts.map((from, j) => ({ from, to: (j + 1 < starts.length ? starts.at(j + 1) : events.length) - 1, ...at(from) }));
+		const finalShown = parts.at(parts.length - 1).shown;
+		const spans = work.mutable<{ from: number; to: number; key: number; shown: number; longest: number }>();
+		return { end, bought, purchase: events.length + i, last, open, openShown, parts, finalShown, at, spans };
 	});
 
-	// What is still open: the first and the last time that each event and then each purchase can have, and the
-	// fewest and the most unseen days that each snapshot can have had before each gap where it can have more.
-	type Box = { low: number[]; high: number[]; least: number[][]; most: number[][] };
 	// If a history needs fewer or more unseen days of this life by this gap, they are on two sides of count.
 	type Cut = { life: number; key: number; count: number };
+	const boxes = work.boxes(cells);
 	// With the counts fixed, each round settles one more step between a purchase and an event. After this many,
 	// the times only push each other on.
 	const ROUNDS = 2 * lives.length + 3;
@@ -302,32 +343,39 @@ function timeline({ spend, allow, left }: ReturnType<typeof allowance>, { comple
 	// Two events that a snapshot's paid time reaches are at most two days further apart than the days sold between them.
 	// So note how many could be sold between the first event after one gap and the last event before another.
 	// Skip those that the known times allow anyway.
-	const spans: { from: number; to: number; days: number }[] = [];
-	const soonest = events.map(e => latestOf(0, e.earliest));
-	for (const i of events.keys()) if (soonest[i - 1] > soonest[i]) soonest[i] = soonest[i - 1];
-	for (const from of events.keys()) {
-		if (from && !room[from]) continue;
-		for (let to = from, days = 0; to < events.length && days * DAY < latest[to] - soonest[from]; days += room[++to] ?? 0) {
-			spend(1);
-			if (spans.length >= MOST_BOX) return;
-			if ((to + 1 === events.length || room[to + 1]) && (days + 1) * DAY <= latest[to] - soonest[from]) spans.push({ from, to, days });
+	const spans = work.mutable<{ from: number; to: number; days: number }>();
+	const soonest: number[] = [];
+	for (const e of events) {
+		const earliest = latestOf(0, e.earliest);
+		soonest.push(soonest.length && soonest[soonest.length - 1] > earliest ? soonest[soonest.length - 1] : earliest);
+	}
+	let from = 0;
+	for (const _e of events) {
+		if (!from || room[from]) {
+			let to = from, days = 0;
+			for (const _e2 of events.from(from)) {
+				if (days * DAY >= latest[to] - soonest[from]) break;
+				if (spans.length >= MOST_BOX) return;
+				if ((to + 1 === events.length || room[to + 1]) && (days + 1) * DAY <= latest[to] - soonest[from]) spans.push({ from, to, days });
+				days += room[++to] ?? 0;
+			}
 		}
+		from++;
 	}
 	// A snapshot needs only the spans within its paid time.
 	let held = 0;
-	const starts = spans.map(s => s.from);
+	const spanStartsRaw: number[] = [];
+	for (const s of spans) spanStartsRaw.push(s.from);
+	const starts = work.numbers(spanStartsRaw);
 	for (const { bought, last, at, spans: within } of lives) {
-		for (let s = below(starts, bought + 1); s < spans.length && spans[s].from <= last; s++) {
-			const { from, to, days } = spans[s];
-			spend(1);
+		for (const { from, to, days } of spans.from(starts.below(bought + 1))) {
+			if (from > last) break;
 			if (++held > MOST_BOX) return;
 			if (to > last) continue;
 			const start = at(from), length = days + at(to).shown - start.shown + 2 - start.renews;
 			within.push({ from, to, key: start.key, shown: start.shown, longest: length * DAY - 1 });
 		}
 	}
-	// What one round of the narrowing below reads.
-	const work = 2 * events.length + lives.reduce((sum, { parts, open, spans: within }) => sum + parts.length + 2 * open.length + within.length, 0);
 
 	// Draws the limits in a box from each other. Returns false if two of them rule each other out.
 	function narrow({ low, high, least, most }: Box) {
@@ -340,19 +388,23 @@ function timeline({ spend, allow, left }: ReturnType<typeof allowance>, { comple
 		const raise = (list: number[], i: number, value: number) => { if (value > list[i]) set(list, i, value); };
 		const lower = (list: number[], i: number, value: number) => { if (value < list[i]) set(list, i, value); };
 		while (changed) {
-			spend(work);
 			changed = false;
 			// These limits only save work, so they needn't be the tightest.
 			if (++round > ROUNDS) return true;
-			for (const [i, { later }] of events.entries()) {
+			let i = 0;
+			for (const { later } of events) {
 				if (i) raise(low, i, low[i - 1]);
 				if (asked[i] >= 0) raise(low, i, low[asked[i]] + later);
+				i++;
 			}
-			for (let i = events.length - 1; i > 0; i--) {
+			i = events.length;
+			for (const { later } of events.reversed()) {
+				if (--i === 0) break;
 				lower(high, i - 1, high[i]);
-				if (asked[i] >= 0) lower(high, asked[i], high[i] - events[i].later);
+				if (asked[i] >= 0) lower(high, asked[i], high[i] - later);
 			}
-			for (const [life, { end, bought, purchase, last, open, parts, spans: within }] of lives.entries()) {
+			let life = 0;
+			for (const { end, bought, purchase, last, open, parts, finalShown, spans: within } of lives) {
 				const few = least[life], many = most[life], all = open.length;
 				if (bought >= 0) {
 					raise(low, purchase, low[bought]);
@@ -361,15 +413,16 @@ function timeline({ spend, allow, left }: ReturnType<typeof allowance>, { comple
 					lower(high, bought, high[purchase]);
 				}
 				if (end !== undefined) {
-					const shown = parts[parts.length - 1].shown;
-					raise(few, all, -whole(high[purchase] - end) - shown);
-					lower(many, all, whole(end - low[purchase]) - shown);
-					raise(low, purchase, end - (shown + many[all]) * DAY);
-					lower(high, purchase, end - (shown + few[all]) * DAY);
+					raise(few, all, -whole(high[purchase] - end) - finalShown);
+					lower(many, all, whole(end - low[purchase]) - finalShown);
+					raise(low, purchase, end - (finalShown + many[all]) * DAY);
+					lower(high, purchase, end - (finalShown + few[all]) * DAY);
 				}
-				for (let key = 1; key <= all; key++) {
+				let key = 0;
+				for (const gap of open) {
+					key++;
 					raise(few, key, few[key - 1]);
-					lower(many, key, many[key - 1] + room[open[key - 1]]);
+					lower(many, key, many[key - 1] + room[gap]);
 				}
 				for (const { from, to, key, shown, renews } of parts) {
 					if (renews) raise(few, key, 1 - shown);
@@ -388,9 +441,11 @@ function timeline({ spend, allow, left }: ReturnType<typeof allowance>, { comple
 						lower(high, to, high[purchase] + greatest * DAY - 1);
 					}
 				}
-				for (let key = all; key > 0; key--) {
+				key = all;
+				for (const gap of open.reversed()) {
 					lower(many, key - 1, many[key]);
-					raise(few, key - 1, few[key] - room[open[key - 1]]);
+					raise(few, key - 1, few[key] - room[gap]);
+					key--;
 				}
 				for (const { from, to, key, shown, longest } of within) {
 					if (shown + few[key] <= 0) continue;
@@ -398,6 +453,7 @@ function timeline({ spend, allow, left }: ReturnType<typeof allowance>, { comple
 					lower(high, to, high[from] + longest);
 				}
 				if (few.some((count, key) => count > many[key])) return false;
+				life++;
 			}
 			if (low.some((time, i) => time > high[i])) return false;
 		}
@@ -407,55 +463,66 @@ function timeline({ spend, allow, left }: ReturnType<typeof allowance>, { comple
 	// Finds a gap for every unseen day that this box can't do without, and returns how many of each snapshot's
 	// come before each of its gaps. People tend to renew late in a paid day, so each day goes as late as it can. The
 	// day that has to come last goes last, so if this finds no room, there is none.
-	function place({ low, least, most }: Box) {
+	function place(box: Box): Plan | undefined {
+		const { low, least, most } = box;
 		const open = (gap: number) => ((low[gap - 1] ?? 0) <= obeys[gap] ? room[gap] : 0);
 		// Each unseen day that the box needs is one entry below. More than a box holds is more than any search can track.
-		if (lives.reduce((sum, { open: kept }, life) => sum + least[life][kept.length], 0) > MOST_BOX) spend(Infinity);
-		const days: { life: number; from: number; to: number; starts: number }[] = [];
-		for (const [life, { purchase, open: kept, at }] of lives.entries()) {
+		let needed = 0, life = 0;
+		for (const { open: kept } of lives) needed += least[life++][kept.length];
+		if (needed > MOST_BOX) work.exhaust();
+		const days = work.mutable<{ life: number; kept: CountedNumbers; from: number; to: number; starts: number }>();
+		life = 0;
+		for (const { purchase, open: kept, openShown } of lives) {
 			for (let n = 0; n < least[life][kept.length]; n++) {
-				spend(kept.length);
-				let from = -1, to = -1;
-				for (const [i, gap] of kept.entries()) {
-					if (open(gap) < 1 || most[life][i + 1] <= n || least[life][i] > n || low[purchase] + sold(at(gap).shown + n + 1) > obeys[gap]) continue;
-					if (from < 0) from = gap;
-					to = gap;
+				let from = -1, to = -1, fromShown = 0, i = 0;
+				for (const gap of kept) {
+					if (open(gap) >= 1 && most[life][i + 1] > n && least[life][i] <= n && low[purchase] + sold(openShown[i] + n + 1) <= obeys[gap]) {
+						if (from < 0) { from = gap; fromShown = openShown[i]; }
+						to = gap;
+					}
+					i++;
 				}
 				if (from < 0) return;
-				days.push({ life, from, to, starts: low[purchase] + sold(at(from).shown + n + 1) });
+				days.push({ life, kept, from, to, starts: low[purchase] + sold(fromShown + n + 1) });
 			}
+			life++;
 		}
 		days.sort((a, b) => b.from - a.from || b.starts - a.starts);
-		const plan = least.map(counts => counts.map(() => 0));
-		spend(cells);
-		for (const gap of gaps.toReversed()) {
-			spend(days.length);
+		const plan = boxes.plan(box);
+		for (const gap of gaps.reversed()) {
 			let taken = 0;
 			for (const day of days.filter(d => d.to >= gap)) {
 				if (++taken > open(gap)) break;
-				spend(days.length);
-				plan[day.life][below(lives[day.life].open, gap) + 1]++;
-				days.splice(days.indexOf(day), 1);
+				plan.counts[day.life][day.kept.below(gap) + 1]++;
+				days.remove(day);
 			}
 			if (days.some(d => d.from >= gap)) return;
 		}
-		for (const counts of plan) for (let key = 1; key < counts.length; key++) counts[key] += counts[key - 1];
-		return plan;
+		return plan.finish();
 	}
 
 	// With these unseen days, every time is bounded only by another one or by a fixed one. So give each thing its
 	// earliest time. If nothing is too late, that is a whole history. Otherwise return what it took to get there.
-	function date({ low, high }: Box, plan: number[][]): Cut[] | undefined {
+	function date({ low, high }: Box, { counts: planned }: Plan): Counted<Cut> | undefined {
 		type Reason = { to: number; from: number; by: number; cuts: Cut[] };
-		const times = [...low], reasons: Reason[] = [], why: (Reason | undefined)[] = [];
-		const limits: { at: number; time: number; cuts: Cut[] }[] = high.map((time, at) => ({ at, time, cuts: [] }));
-		for (const [i, { later }] of events.entries()) {
+		const times = [...low];
+		const reasons = work.mutable<Reason>();
+		const why = work.chain<Reason>();
+		const limits = work.mutable<{ at: number; time: number; cuts: Cut[] }>();
+		for (let at = 0; at < high.length; at++) limits.push({ at, time: high[at], cuts: [] });
+		let i = 0;
+		for (const { later } of events) {
 			if (i) reasons.push({ to: i, from: i - 1, by: 0, cuts: [] });
 			if (asked[i] >= 0) reasons.push({ to: i, from: asked[i], by: later, cuts: [] });
+			i++;
 		}
-		for (const [life, { end, bought, purchase, last, open, parts, at }] of lives.entries()) {
-			const counts = plan[life], cut = (count: number, key: number) => ({ life, key, count });
-			if (bought >= 0) reasons.push({ to: purchase, from: bought, by: 0, cuts: [] }, { to: bought, from: purchase, by: 0, cuts: [] });
+		let life = 0;
+		for (const { end, bought, purchase, last, open, openShown, parts, finalShown } of lives) {
+			const counts = planned[life], cut = (count: number, key: number) => ({ life, key, count });
+			if (bought >= 0) {
+				reasons.push({ to: purchase, from: bought, by: 0, cuts: [] });
+				reasons.push({ to: bought, from: purchase, by: 0, cuts: [] });
+			}
 			for (const { from, to, key, shown, renews } of parts) {
 				const unseen = counts[key], days = shown + unseen;
 				if (!days) reasons.push({ to: purchase, from: to, by: 0, cuts: [cut(1, key)] });
@@ -465,39 +532,37 @@ function timeline({ spend, allow, left }: ReturnType<typeof allowance>, { comple
 					if (to <= last) reasons.push({ to: purchase, from: to, by: 1 - days * DAY, cuts: [cut(unseen + 1, key)] });
 				}
 			}
-			for (const [i, gap] of open.entries()) {
-				const unseen = counts[i + 1];
-				if (unseen <= counts[i]) continue;
-				const cuts = [cut(unseen, i + 1), cut(unseen, i)];
-				limits.push({ at: purchase, time: obeys[gap] - sold(at(gap).shown + unseen), cuts });
-				if (gap) limits.push({ at: gap - 1, time: obeys[gap], cuts });
+			let gapIndex = 0;
+			for (const gap of open) {
+				const unseen = counts[gapIndex + 1];
+				if (unseen > counts[gapIndex]) {
+					const cuts = [cut(unseen, gapIndex + 1), cut(unseen, gapIndex)];
+					limits.push({ at: purchase, time: obeys[gap] - sold(openShown[gapIndex] + unseen), cuts });
+					if (gap) limits.push({ at: gap - 1, time: obeys[gap], cuts });
+				}
+				gapIndex++;
 			}
 			if (end !== undefined) {
-				const unseen = counts[open.length], days = parts[parts.length - 1].shown + unseen;
+				const unseen = counts[open.length], days = finalShown + unseen;
 				limits.push({ at: purchase, time: end - days * DAY, cuts: [cut(unseen, open.length)] });
 				if (times[purchase] < end - days * DAY) {
 					times[purchase] = end - days * DAY;
-					why[purchase] = { to: purchase, from: -1, by: 0, cuts: [cut(unseen + 1, open.length)] };
+					why.set(purchase, { to: purchase, from: -1, by: 0, cuts: [cut(unseen + 1, open.length)] });
 				}
 			}
+			life++;
 		}
-		spend(reasons.length + limits.length);
-		const explain = (at: number, cuts: Cut[]) => {
-			const passed = new Set<number>();
-			for (let reason = why[at]; reason && !passed.has(reason.to); reason = why[reason.from]) {
-				spend(reason.cuts.length + 1);
-				passed.add(reason.to);
-				cuts = cuts.concat(reason.cuts);
-			}
-			return cuts;
+		const explain = (at: number, initial: Cut[]) => {
+			const out = [...initial];
+			for (const reason of why.walk(at, r => r.from)) out.push(...reason.cuts);
+			return work.list(out);
 		};
 		for (let round = 0, moved = -1; ; round++, moved = -1) {
-			spend(reasons.length + limits.length);
 			for (const reason of reasons) {
 				const { to, from, by } = reason;
 				if (times[from] + by <= times[to]) continue;
 				times[to] = times[from] + by;
-				why[to] = reason;
+				why.set(to, reason);
 				moved = to;
 			}
 			const late = limits.find(l => times[l.at] > l.time);
@@ -511,15 +576,21 @@ function timeline({ spend, allow, left }: ReturnType<typeof allowance>, { comple
 	// So cut the box in two at such a count. Each part leaves fewer open, and no history falls between them.
 	function search(attempt: number) {
 		let seed = attempt + 1;
-		const boxes: Box[] = [{
-			low: [...soonest, ...lives.map(() => 0)], high: [...latest, ...lives.map(() => as_of)],
-			least: lives.map(l => [0, ...l.open.map(() => 0)]), most: lives.map(l => [0, ...l.open.map(() => Infinity)])
-		}];
-		while (boxes.length) {
+		const lowStart = [...soonest], highStart = [...latest], openLeast: number[][] = [], openMost: number[][] = [];
+		for (const { open } of lives) {
+			lowStart.push(0);
+			highStart.push(as_of);
+			openLeast.push(Array(open.length + 1).fill(0));
+			const most = Array(open.length + 1).fill(Infinity);
+			most[0] = 0;
+			openMost.push(most);
+		}
+		const queue: Box[] = [boxes.start(lowStart, highStart, openLeast, openMost)];
+		while (queue.length) {
 			// The two parts of a cut add two boxes.
-			if ((boxes.length + 2) * cells > MOST_CELLS) return;
-			const box = boxes.pop()!;
-			const plan = narrow(box) && place(box);
+			if ((queue.length + 2) * cells > MOST_CELLS) return;
+			const box = queue.pop()!;
+			const plan = narrow(box) ? place(box) : undefined;
 			if (!plan) continue;
 			const cuts = date(box, plan)?.filter(({ life, key, count }) => box.least[life][key] < count && count <= box.most[life][key]);
 			if (!cuts) return true;
@@ -527,11 +598,9 @@ function timeline({ spend, allow, left }: ReturnType<typeof allowance>, { comple
 			// The first search takes the first cut. Later ones pick cuts by a seeded draw, so one bad
 			// choice can't sink every try, and the same rows still always give the same answer.
 			seed = (seed * 48271) % 2147483647;
-			const { life, key, count } = cuts[attempt ? seed % cuts.length : 0];
-			spend(cells);
-			const fewer = { low: [...box.low], high: [...box.high], least: box.least.map(l => [...l]), most: box.most.with(life, box.most[life].with(key, count - 1)) };
-			const more = { ...box, least: box.least.with(life, box.least[life].with(key, count)), most: box.most.map(m => [...m]) };
-			boxes.push(...(plan[life][key] < count ? [fewer, more] : [more, fewer]));
+			const { life, key, count } = cuts.at(attempt ? seed % cuts.length : 0);
+			const [fewer, more] = boxes.split(box, life, key, count);
+			queue.push(...(plan.counts[life][key] < count ? [fewer, more] : [more, fewer]));
 		}
 		return false;
 	}
@@ -543,8 +612,8 @@ function timeline({ spend, allow, left }: ReturnType<typeof allowance>, { comple
 		while ((1 << k) - 1 < i) k++;
 		return (1 << k) - 1 === i ? 1 << (k - 1) : luby(i - (1 << (k - 1)) + 1);
 	};
-	for (let attempt = 0; left(); attempt++) {
-		const fits = allow(luby(attempt + 1) * (MOST_STEPS / 64), () => search(attempt));
+	for (let attempt = 0; work.left(); attempt++) {
+		const fits = work.allow(luby(attempt + 1) * (MOST_STEPS / 64), () => search(attempt));
 		if (fits !== undefined) return fits;
 	}
 }
