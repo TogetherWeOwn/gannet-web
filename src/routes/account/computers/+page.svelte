@@ -69,6 +69,9 @@
 	<h2>Shared AI and computer credit</h2>
 	<dl class="facts" data-testid="computer-balance">
 		<dt>Spendable</dt><dd><Money amount={view.balance.spendable} /></dd>
+		{#if view.balance.disputed}
+			<dt>Under review</dt><dd><Money amount={view.balance.disputed} /> <a href="/account/billing">See Billing</a></dd>
+		{/if}
 		<dt>Held</dt><dd><Money amount={view.balance.held} /></dd>
 		{#if view.balance.monthly && view.balance.wallet}
 			<dt>Monthly credit</dt><dd><Money amount={view.balance.monthly} /></dd>

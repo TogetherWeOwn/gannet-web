@@ -12,6 +12,7 @@
 	"scripts": {
 		"dev": "vite dev",
 		"build": "wrangler types --check && vite build",
+		"build:paused": "wrangler types --check && GANNET_PURCHASES_PAUSED=1 vite build",
 		"build:test": "wrangler types --check && GANNET_TEST_IDENTITY=1 vite build",
 		"preview": "vite preview --port 4173 --strictPort",
 		"prepare": "svelte-kit sync || echo ''",
