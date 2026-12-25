@@ -19,7 +19,7 @@
 		"contract": "node scripts/contract.ts check",
 		"test:contract": "node --test --experimental-test-module-mocks tests/*.test.ts",
 		"test:e2e": "playwright test",
-		"test": "node proof/defects-run.mjs"
+		"test": "git fetch -q --depth=1 origin 831722643e88f3ddce14b52dbfe86e7df6c01201 && git show FETCH_HEAD:src/lib/server/computer-view.ts > /tmp/main-view.ts && git hash-object /tmp/main-view.ts && MAIN_VIEW=/tmp/main-view.ts node proof/same-run.mjs"
 	},
 	"devDependencies": {
 		"@axe-core/playwright": "4.14.1",
