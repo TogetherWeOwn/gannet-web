@@ -12,7 +12,14 @@ cleanup() {
 }
 
 run_contract() {
-  local tarball work_dir pkg_dir
+  local tarball work_dir pkg_dir test_file
+  local -a test_files=(
+    tests/command.test.ts
+    tests/contract.test.ts
+    tests/history-budget.test.ts
+    tests/money.test.ts
+    tests/repeated-mistakes.test.ts
+  )
   tarball="$(node -e '
 const fs = require("node:fs");
 const pkg = JSON.parse(fs.readFileSync("package.json", "utf8"));
@@ -47,8 +54,14 @@ process.stdout.write(spec.slice("file:".length));
 
   (
     cd "$work_dir"
+    for test_file in "${test_files[@]}"; do
+      if [[ ! -f "$test_file" || -L "$test_file" ]]; then
+        echo "agent-check.sh: missing required test file $test_file" >&2
+        exit 1
+      fi
+    done
     node scripts/contract.ts check
-    node --test tests/command.test.ts tests/contract.test.ts tests/history-budget.test.ts tests/money.test.ts tests/repeated-mistakes.test.ts
+    node --test "${test_files[@]}"
   )
 }
 
