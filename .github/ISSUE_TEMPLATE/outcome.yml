@@ -5,7 +5,11 @@ body:
   - type: markdown
     attributes:
       value: |
-        Use only synthetic data. Link blocking issues and the resolving PR as native relationships after filing.
+        Suspected vulnerability? [Report it privately](https://github.com/TogetherWeOwn/gannet-web/security/advisories/new). Never describe it in an issue.
+        For a real account or customer incident, [find private support](https://github.com/TogetherWeOwn/gannet-web/blob/main/SUPPORT.md).
+        Use only synthetic examples here. Omit customer records, payloads, keys, tokens and raw logs.
+
+        Link blocking issues and the resolving PR as native relationships after filing.
   - type: textarea
     id: outcome
     attributes:
