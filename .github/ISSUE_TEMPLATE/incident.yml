@@ -5,9 +5,9 @@ body:
   - type: markdown
     attributes:
       value: |
-        Use only synthetic data. Never paste customer data, keys, tokens, payloads or raw logs.
-        Keep real customer incidents in protected support and share a synthetic example here.
-        Report a vulnerability privately through the security link in the issue picker, never here.
+        Suspected vulnerability? [Report it privately](https://github.com/TogetherWeOwn/gannet-web/security/advisories/new). Never describe it in an issue.
+        For a real account or customer incident, [find private support](https://github.com/TogetherWeOwn/gannet-web/blob/main/SUPPORT.md).
+        Use only synthetic examples here. Omit customer records, payloads, keys, tokens and raw logs.
   - type: textarea
     id: observed
     attributes:
