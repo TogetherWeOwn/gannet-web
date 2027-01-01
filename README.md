@@ -58,6 +58,12 @@ minutes. Signing out clears the HttpOnly cookie. Remove the grant or expire
 the ticket to prevent another sign-in. Rust checks the grant on every read
 and key operation. This is a private synthetic identity source.
 
+For owner billing, `GANNET_BILLING` points to the same private integration
+Worker as `GATEWAY`. Give Web's `GANNET_BILLING_KEY` and Core's
+`BILLING_OWNER_KEY` the same independent value, distinct from `WEB_KEY`
+and `SYSTEM_KEY`. The rehearsal generates all three keys in memory. It checks
+member denial and previews a $200 top-up as the owner without posting credit.
+
 The built Worker forwards only bearer chat, status, balance and receipt requests
 to Core before SvelteKit parses the URL. The rc.4 API and curl use the original
 encoded segment. On the dashboard, SvelteKit treats `__data.json`, `__route.js`

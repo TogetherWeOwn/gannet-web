@@ -1,7 +1,7 @@
 // Only show a balance after verifying every history in the account snapshot.
 // The gateway supplies the current balance directly. Fixture mode uses the latest event.
-import { history, type Membership } from './gateway.ts';
-import type { Balance, Client, Receipt, Receipts } from '../contract.ts';
+import { history, type Membership, type Shown } from './gateway.ts';
+import type { Client, Receipt, Receipts } from '../contract.ts';
 import { api, check, settle, type Checked } from './api.ts';
 import { manifestOf, receiptFault, requestsOf } from './core.ts';
 
@@ -12,7 +12,7 @@ export type Failure = {
 };
 
 export type Ledger =
-	| { readonly state: 'complete'; readonly receipts: readonly Receipt[]; readonly balance: Balance | null }
+	| { readonly state: 'complete'; readonly receipts: readonly Receipt[]; readonly balance: Shown | null }
 	| {
 			readonly state: 'incomplete';
 			readonly required: number;

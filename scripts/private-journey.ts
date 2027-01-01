@@ -242,7 +242,16 @@ async function teams(page: Page, personal: string) {
 	const billing = await browser!.newPage();
 	await signIn(billing, 'ana');
 	check('owner billing', (await billing.goto(base + '/account/billing'))?.status(), 200);
-	check('owner reads team funds', await values(billing, 'billing'), ['20.000000000000', '0.000000000000']);
+	const zero = '0.000000000000';
+	const monthly = '20.000000000000';
+	check('owner reads monthly, wallet, held, liability and invoice credit', await values(billing, 'billing'),
+		[monthly, zero, zero, monthly, zero]);
+	check('owner can preview a subscription', await billing.getByRole('button', { name: 'Preview subscription' }).isVisible(), true);
+	await billing.getByLabel('Top-up in USD').fill('200.00');
+	await Promise.all([billing.waitForNavigation(), billing.getByRole('button', { name: 'Preview top-up' }).click()]);
+	check('owner previews a top-up without posting', await values(billing, 'quote'),
+		['200.000000000000', zero, '200.000000000000', '204.000000000000', zero]);
+	check('preview leaves team wallet unchanged', (await values(billing, 'billing'))[1], zero);
 	await billing.close();
 	await page.goto(base + '/account');
 	const before = provider.log.length;

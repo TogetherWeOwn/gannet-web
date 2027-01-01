@@ -78,6 +78,22 @@ test('withhold the entire view on cross-account, stale, duplicate, incomplete or
 	]) await assert.rejects(computerView(damaged, core));
 });
 
+test('an owner reads the amount under review beside a spendable balance of zero, and a member reads the zero alone', async () => {
+	const view = fixtureView(), zero = '0.000000000000', disputed = '200.000000000000';
+	const text = JSON.stringify({ ...view, balance: { ...view.balance, spendable: zero, disputed } });
+	const read = async (role: 'owner' | 'member', reply = text) => {
+		const view = await computerView(reply, core, role);
+		assert(!view.limited);
+		const { spendable, disputed } = view.balance;
+		return { spendable, disputed };
+	};
+	assert.deepEqual(await read('owner'), { spendable: zero, disputed });
+	assert.deepEqual(await read('member'), { spendable: zero, disputed: null });
+	// Core before this field, and every account without a review.
+	assert.equal((await read('owner', JSON.stringify(view))).disputed, null);
+	await assert.rejects(read('owner', text.replace('"200.000000000000"', '200')));
+});
+
 const kept = 'machine2';
 const snapshot = { id: 'snap', name: 'build_1', size: 'default', expires: 0, paid: false };
 const create = { request: 'one', action: { op: 'create', size: 'default', max_fee: '0.000000000000', seconds: 3600 } } as const;

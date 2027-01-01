@@ -645,7 +645,9 @@ export async function computerView(text: string, account: string, role: 'owner' 
 		balance: {
 			spendable: amount(balance.spendable), held: amount(balance.held),
 			monthly: role === 'owner' ? amount(balance.monthly) : null,
-			wallet: role === 'owner' ? amount(balance.wallet) : null
+			wallet: role === 'owner' ? amount(balance.wallet) : null,
+			// Only a review has an amount here, and an earlier gateway sends none.
+			disputed: role === 'owner' && balance.disputed !== undefined ? amount(balance.disputed) : null
 		},
 		active, limit: count(data.limit), saved_slots: count(data.saved_slots),
 		starts: { per_minute: count(starts.per_minute), per_hour: count(starts.per_hour), per_day: count(starts.per_day) },

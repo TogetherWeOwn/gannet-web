@@ -4,6 +4,8 @@ import type { Access } from '#lib/server/session.ts';
 declare global {
 	// True only in `npm run build:test`: compiles in the fictional identities and their event routes.
 	const __GANNET_TEST_IDENTITY__: boolean;
+	// True only in `npm run build:paused`: sends stops and retries of open checkouts, but no new purchase or plan change.
+	const __GANNET_PURCHASES_PAUSED__: boolean;
 
 	namespace App {
 		interface Locals {

@@ -10,7 +10,9 @@ const cloudflare = adapter();
 export default defineConfig({
 	define: {
 		// The fictional identities and their event routes exist only in a test build. An ordinary build drops them.
-		__GANNET_TEST_IDENTITY__: JSON.stringify(process.env.GANNET_TEST_IDENTITY === '1')
+		__GANNET_TEST_IDENTITY__: JSON.stringify(process.env.GANNET_TEST_IDENTITY === '1'),
+		// A build to roll back to. It keeps every open checkout and sells nothing new.
+		__GANNET_PURCHASES_PAUSED__: JSON.stringify(process.env.GANNET_PURCHASES_PAUSED === '1')
 	},
 	plugins: [
 		sveltekit({

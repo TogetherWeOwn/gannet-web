@@ -1,6 +1,6 @@
 import { error } from '@sveltejs/kit';
 import { verifyComputerFees } from '../computer-fee.ts';
-import { createClient, type Balance, type Receipts } from '../contract.ts';
+import { createClient, type Amount, type Balance, type Receipts } from '../contract.ts';
 import { amount, count, object, rows } from './computer-view.ts';
 import { gatewayOrigin } from './forward.ts';
 import type { Access, Account, Role } from './session.ts';
@@ -9,13 +9,15 @@ import type { Manifest } from './core.ts';
 type Bindings = Cloudflare.Env & { WEB_KEY?: string; GANNET_ACCESS?: string };
 type Grant = { id: string; generation: string };
 type Ticket = { user: string; expires: number; accounts: Grant[] };
+// The balance as it can be used now. Only an owner gets the amount under review, and an earlier gateway sends none.
+export type Shown = Balance & { readonly disputed?: Amount };
 type Dashboard = {
 	account: string;
 	user: string;
 	kind: Account['kind'];
 	name: string;
 	role: Role;
-	balance: Balance;
+	balance: Shown;
 	keys: string[];
 	requests: (Manifest & { request: string })[];
 };
@@ -65,6 +67,7 @@ async function readDashboard(response: Response, account: string, user: string):
 		const d = object(await exactJson(response)) as Dashboard;
 		const balance = object(d.balance);
 		for (const part of ['monthly', 'wallet', 'held', 'spendable']) amount(balance[part]);
+		if ('disputed' in balance) amount(balance.disputed);
 		const requests = rows(d.requests);
 		const complete = requests.every((r) => {
 			const events = rows(r.events);
